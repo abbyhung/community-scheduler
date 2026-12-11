@@ -24,6 +24,7 @@ export const fresh = () => ({
   locks: [] as number[],
   subs: [] as number[],
   off: [] as number[],
+  waived: [] as number[],
   move: [] as number[],
   extra: {} as Record<number, string>,
   swap: {} as Record<number, number>,
@@ -64,7 +65,12 @@ export function plan(s: State) {
   const spring = (d: number) => d >= s.spring[0] && d <= s.spring[1];
   for (const d of keys(names)) {
     if (s.off.includes(d)) continue;
-    if (k[d] === 1) due[d] = 3;
+    // 除夕至初三優先算國定假日；保留舊班表中已指定的補假，交由使用者確認變更。
+    if (spring(d) && d >= id(2,5) && d <= id(2,8) && !s.move.includes(d) && !s.targets[d] && !s.waived.includes(d)) k[d] = 2;
+    else if (k[d] === 1) {
+      due[d] = 3;
+      if (s.waived.includes(d)) k[d] = 2;
+    }
     else if (
       s.move.includes(d) ||
       (!spring(d) && (k[d - 1] || k[d + 1] || (d >= 35 && d <= 39)))
@@ -76,7 +82,7 @@ export function plan(s: State) {
     year.includes(t) && !k[t] && !k[t - 1] && !k[t + 1] && !s.subs.includes(t);
   for (const d of keys(s.targets)) {
     const t = s.targets[d];
-    if (t === d || !due[d] || !available(t)) bad.push(d);
+    if (t === d || !due[d] || s.waived.includes(d) || !available(t)) bad.push(d);
     else {
       k[t] = due[d];
       from[t] = d;
@@ -105,7 +111,7 @@ export function plan(s: State) {
     badSwap,
     badSub,
     warnings,
-    pending: keys(due).filter((d) => !s.targets[d] || bad.includes(d)),
+    pending: keys(due).filter((d) => !s.waived.includes(d) && (!s.targets[d] || bad.includes(d))),
   };
 }
 export function conflicts(a: State, b: State) {
@@ -122,6 +128,7 @@ export function conflicts(a: State, b: State) {
         a.targets[d],
         a.swap[d],
         a.off.includes(d),
+        a.waived.includes(d),
         a.move.includes(d),
         a.weeks[month(d) - 1],
         month(d) === 2 ? a.spring : null,
@@ -134,6 +141,7 @@ export function conflicts(a: State, b: State) {
           b.targets[d],
           b.swap[d],
           b.off.includes(d),
+          b.waived.includes(d),
           b.move.includes(d),
           b.weeks[month(d) - 1],
           month(d) === 2 ? b.spring : null,
@@ -159,7 +167,7 @@ export function valid(s: State) {
     s.weeks.length !== 12 ||
     !s.weeks.every((w) => list(w, [0, 1, 2, 3, 4, 5, 6]) && w.length === 2) ||
     !list(s.locks, months) ||
-    ![s.subs, s.off, s.move].every((l) => list(l)) ||
+    ![s.subs, s.off, s.move, s.waived].every((l) => list(l)) ||
     !Array.isArray(s.spring) ||
     s.spring.length !== 2 ||
     !s.spring.every((d) => Number.isInteger(d) && d >= 35 && d <= 39) ||
@@ -179,6 +187,7 @@ export function valid(s: State) {
   return (
     !p.bad.length &&
     !p.badSub.length &&
+    s.waived.every((d) => p.due[d] === 3 && !s.targets[d]) &&
     !p.badSwap.length &&
     [...s.off, ...s.move].every((d) => p.names[d]) &&
     !s.off.some((d) => s.move.includes(d))

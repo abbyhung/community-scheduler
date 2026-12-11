@@ -37,7 +37,8 @@ it("元旦與前一年週四相鄰，春節同日重疊優先", () => {
   b.off = [35];
   expect(plan(b).due[35]).toBeUndefined();
   b.weeks[1] = [0, 4];
-  expect(plan(b).due[38]).toBe(3);
+  expect(plan(b).due[38]).toBeUndefined();
+  expect(plan(b).k.slice(36,40)).toEqual([2,2,2,2]);
 });
 it("跨月移假與撤銷，禁止重複、連假與鎖月", () => {
   const b = fresh();

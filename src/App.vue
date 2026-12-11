@@ -29,6 +29,7 @@ try {
   raw = localStorage.getItem(key);
   if (raw) {
     const old = JSON.parse(raw);
+    old.waived ??= [];
     if (!valid(old)) throw Error();
     s.value = old;
   }
@@ -140,6 +141,8 @@ function commit(b: State) {
     }
     break;
   }
+  const updated = plan(b);
+  b.waived = b.waived.filter(d => updated.due[d] === 3);
   const locks = conflicts(s.value, b);
   if (locks.length)
     return alert(
@@ -187,6 +190,7 @@ function holiday(d: number, action: string) {
   change((b) => {
     b.move = except(b.move, d);
     b.off = except(b.off, d);
+    b.waived = except(b.waived, d);
     delete b.targets[d];
     if (action === "取消") b.off.push(d);
     if (action === "移假") b.move.push(d);
@@ -252,7 +256,17 @@ function click(d: number) {
   if (!options.value[d] && !locked(s.value, origin.value))
     change((b) => ((swap.value ? b.swap : b.targets)[origin.value] = d));
 }
+function waive(d: number) {
+  if (!s.value.waived.includes(d) && !confirm(fmt(d) + " " + p.value.names[d] +
+    (s.value.targets[d] ? " 將撤銷 " + fmt(s.value.targets[d]) + " 的補假。" : " 將移出待安排清單。") +
+    "當天改列國定假日，不另計週休或補假。確定變更？")) return;
+  change(b => {
+    delete b.targets[d];
+    b.waived = toggle(b.waived, d);
+  });
+}
 function status(d: number) {
+  if (s.value.waived.includes(d)) return "國定假日";
   return s.value.off.includes(d)
     ? "已取消"
     : p.value.due[d]
@@ -275,7 +289,7 @@ function reset(level: number) {
   if (b.locks.some((v) => all || v === m.value))
     return alert("請先解除相關月份鎖定。");
   for (const d of keys(b.extra)) if (inScope(d)) delete b.extra[d];
-  for (const k of ["off", "move", "subs"] as const)
+  for (const k of ["off", "move", "subs", "waived"] as const)
     b[k] = b[k].filter((d) => !inScope(d));
   if (all || m.value === 2) b.spring = [35, 39];
   if (
@@ -307,6 +321,7 @@ async function restore(e: Event) {
   try {
     if (f.size > 500000) throw Error();
     const b = JSON.parse(await f.text());
+    b.waived ??= [];
     if (!valid(b)) throw Error();
     if (s.value.locks.length) return alert("請先解除月份鎖定。");
     if (confirm("以備份覆蓋本機全年資料？") && write(b)) {
@@ -452,7 +467,7 @@ function nav(i: number) {
                   <span class="num"
                     >{{ day(d)
                     }}<i
-                      v-if="p.due[d] && !s.targets[d]"
+                      v-if="p.pending.includes(d)"
                       title="待安排"
                       class="pi pi-clock"
                   /></span>
@@ -560,7 +575,10 @@ function nav(i: number) {
               status(d)
             }}</span>
             <div class="row" v-if="!locked(s, d)">
-              <button v-if="p.due[d]" :disabled="!s.ready" @click="pick(d)">
+              <button v-if="p.due[d] === 3" :disabled="!s.ready" @click="waive(d)">
+                {{ s.waived.includes(d) ? "改回週休並補假" : "列為國定假日" }}
+              </button>
+              <button v-if="p.due[d] && !s.waived.includes(d)" :disabled="!s.ready" @click="pick(d)">
                 {{ s.targets[d] ? "改期" : "安排" + labels[p.due[d]] }}
               </button>
               <button
@@ -692,12 +710,15 @@ function nav(i: number) {
               恢復原週休
             </button>
             <button
-              v-if="p.k[selected] === 2"
+              v-if="p.k[selected] === 2 && !s.waived.includes(selected)"
               @click="holiday(selected, '移假')"
             >
               轉為待移假
             </button>
-            <button v-if="p.due[selected]" @click="pick(selected)">
+            <button v-if="p.due[selected] === 3" @click="waive(selected)">
+              {{ s.waived.includes(selected) ? "改回週休並補假" : "列為國定假日" }}
+            </button>
+            <button v-if="p.due[selected] && !s.waived.includes(selected)" @click="pick(selected)">
               {{ status(selected) }} · 選擇日期
             </button>
             <button
