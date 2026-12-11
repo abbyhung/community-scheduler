@@ -2,14 +2,11 @@
 import { ref, computed, nextTick } from "vue";
 import Button from "primevue/button";
 import {
-  year,
+  datesFor,
+  springDays,
+  springRange,
   months,
   week,
-  day,
-  dow,
-  fmt,
-  month,
-  id,
   fresh,
   plan,
   keys,
@@ -22,19 +19,73 @@ import {
 } from "./model";
 import { save, rows, output } from "./export";
 import { fetchCalendar, calendarUrl } from "./calendar";
-function readState(text:string, source?:State):State {
-  const b=JSON.parse(text);
-  b.waived ??= [];
-  if(source){
-    b.calendar=source.calendar;
-    b.synced=source.synced;
+const now = new Date().getFullYear();
+const prefix = "community-scheduler:";
+const legacyYear = 2027; // v1 backups without a year came from the original single-year release
+const yearKey = (y: number) => prefix + y + ":v1";
+function preferredYear() {
+  try {
+    const saved = Number(localStorage.getItem(prefix + "selected"));
+    if (saved >= 2017 && saved <= now + 1) return saved;
+    if (localStorage.getItem(yearKey(legacyYear))) return legacyYear;
+  } catch {}
+  return now;
+}
+const y = preferredYear();
+const years = ref(
+  Array.from({ length: now - 2017 + 2 }, (_, i) => now + 1 - i),
+);
+const { year, day, dow, fmt, month, id } = datesFor(y);
+function switchYear(e: Event) {
+  const select = e.target as HTMLSelectElement;
+  const target = Number(select.value);
+  select.value = String(y);
+  if (target === y) return;
+  if (
+    origin.value &&
+    !confirm("切換年度會結束本次日期選取，已儲存的排班不受影響。")
+  )
+    return;
+  try {
+    localStorage.setItem(prefix + "selected", String(target));
+    location.reload();
+  } catch {
+    alert("請允許網站儲存資料後再切換年度。");
   }
-  if(!valid(b)) throw Error();
+}
+fetch("https://api.github.com/repos/ruyut/TaiwanCalendar/contents/data", {
+  referrerPolicy: "no-referrer",
+})
+  .then((r) => r.json())
+  .then((data) => {
+    const available: number[] = data
+      .filter((item: { name: string }) => /^\d{4}\.json$/.test(item.name))
+      .map((item: { name: string }) => Number(item.name.slice(0, 4)));
+    if (available.length)
+      years.value = [
+        ...new Set([
+          y,
+          ...available,
+          ...years.value.filter((n) => localStorage.getItem(yearKey(n))),
+        ]),
+      ].sort((a, b) => b - a);
+  })
+  .catch(() => {});
+function readState(text: string, source?: State): State {
+  const b = JSON.parse(text);
+  b.waived ??= [];
+  b.yearNumber ??= legacyYear;
+  if (b.yearNumber !== y) throw Error("年度不同");
+  if (source) {
+    b.calendar = source.calendar;
+    b.synced = source.synced;
+  }
+  if (!valid(b)) throw Error();
   return b;
 }
-const key = "community-scheduler:2027:v1";
+const key = yearKey(y);
 const error = ref(""),
-  s = ref(fresh());
+  s = ref(fresh(y));
 let raw: string | null = null;
 try {
   raw = localStorage.getItem(key);
@@ -75,11 +126,15 @@ const grid = computed(() => {
 });
 const frozen = computed(() => s.value.locks.includes(m.value));
 const heading = computed(() =>
-  [s.value.name, "民國116年" + m.value + "月", "清潔人員出席簽到表"]
+  [
+    s.value.name,
+    "民國" + (y - 1911) + "年" + m.value + "月",
+    "清潔人員出席簽到表",
+  ]
     .filter(Boolean)
     .join(" "),
 );
-const printRows = computed(() => rows(ds.value, p.value.k));
+const printRows = computed(() => rows(ds.value, p.value.k, y));
 const warn = computed(() =>
   p.value.warnings.filter((d) => month(d) === m.value),
 );
@@ -113,14 +168,14 @@ function write(b: State, clear = false) {
     return false;
   }
   s.value = b;
-  if(clear) void syncCalendar();
+  if (clear) void syncCalendar();
   origin.value = 0;
   close();
   return true;
 }
 function commit(b: State) {
   const issues: string[] = [];
-  for (let pass = 0; pass < 366; pass++) {
+  for (let pass = 0; pass <= year.length; pass++) {
     const q = plan(b);
     if (q.badSwap.length) {
       for (const d of q.badSwap) {
@@ -151,7 +206,7 @@ function commit(b: State) {
     break;
   }
   const updated = plan(b);
-  b.waived = b.waived.filter(d => updated.due[d] === 3);
+  b.waived = b.waived.filter((d) => updated.due[d] === 3);
   const locks = conflicts(s.value, b);
   if (locks.length)
     return alert(
@@ -210,11 +265,11 @@ function add() {
   const d = id(+newDate.value.slice(5, 7), +newDate.value.slice(8));
   if (
     !year.includes(d) ||
-    !newDate.value.startsWith("2027-") ||
+    !newDate.value.startsWith(y + "-") ||
     !newName.value.trim() ||
     p.value.names[d]
   )
-    return alert("請選擇沒有節日的 2027 日期並填寫名稱。");
+    return alert("請選擇沒有節日的 " + y + " 年日期並填寫名稱。");
   change((b) => (b.extra[d] = newName.value.trim()));
   newName.value = "";
 }
@@ -266,10 +321,20 @@ function click(d: number) {
     change((b) => ((swap.value ? b.swap : b.targets)[origin.value] = d));
 }
 function waive(d: number) {
-  if (!s.value.waived.includes(d) && !confirm(fmt(d) + " " + p.value.names[d] +
-    (s.value.targets[d] ? " 將撤銷 " + fmt(s.value.targets[d]) + " 的補假。" : " 將移出待安排清單。") +
-    "當天改列國定假日，不另計週休或補假。確定變更？")) return;
-  change(b => {
+  if (
+    !s.value.waived.includes(d) &&
+    !confirm(
+      fmt(d) +
+        " " +
+        p.value.names[d] +
+        (s.value.targets[d]
+          ? " 將撤銷 " + fmt(s.value.targets[d]) + " 的補假。"
+          : " 將移出待安排清單。") +
+        "當天改列國定假日，不另計週休或補假。確定變更？",
+    )
+  )
+    return;
+  change((b) => {
     delete b.targets[d];
     b.waived = toggle(b.waived, d);
   });
@@ -300,13 +365,14 @@ function reset(level: number) {
   for (const d of keys(b.extra)) if (inScope(d)) delete b.extra[d];
   for (const k of ["off", "move", "subs", "waived"] as const)
     b[k] = b[k].filter((d) => !inScope(d));
-  if (all || m.value === 2) b.spring = [35, 39];
+  if (all || springDays(b.calendar).some(inScope))
+    b.spring = springRange(b.calendar);
   if (
     !confirm(
       [
         "重設 " + m.value + " 月手動調整",
         "重設全年排班，保留名稱與週休",
-        "清空本系統全部資料及操作歷史，無法復原",
+        "清空 " + y + " 年全部資料及操作歷史，無法復原",
       ][level] +
         "？" +
         (links.length ? "\n受影響安排：" + links.join("、") : ""),
@@ -314,7 +380,7 @@ function reset(level: number) {
   )
     return;
   if (level === 2) {
-    if (write(fresh(), true)) {
+    if (write(fresh(y), true)) {
       past.value = [];
       future.value = [];
       m.value = 1;
@@ -329,16 +395,18 @@ async function restore(e: Event) {
   if (!f) return;
   try {
     if (f.size > 500000) throw Error();
-    const b = readState(await f.text(),s.value);
+    const b = readState(await f.text(), s.value);
     if (s.value.locks.length) return alert("請先解除月份鎖定。");
     if (confirm("以備份覆蓋本機全年資料？") && write(b)) {
-      request++;syncing.value=false;syncNote.value="已還原排班設定，沿用目前 API 行事曆。";
+      request++;
+      syncing.value = false;
+      syncNote.value = "已還原排班設定，沿用目前 API 行事曆。";
       past.value = [];
       future.value = [];
       tab.value = 0;
     }
   } catch {
-    alert("無效的 2027 排班備份，原資料未變更。");
+    alert("請選用 " + y + " 年的有效排班備份，原資料未變更。");
   }
 }
 async function download(t: string) {
@@ -370,60 +438,97 @@ function describe(d: number) {
 function backup() {
   save(
     new Blob([JSON.stringify(s.value)], { type: "application/json" }),
-    "backup-2027.json",
+    "backup-" + y + ".json",
   );
 }
 function nav(i: number) {
   tab.value = i;
   origin.value = 0;
 }
-const syncing=ref(false), syncNote=ref("");
-let request=0;
-async function syncCalendar(manual=false){
-  const token=++request;
-  syncing.value=true;
-  syncNote.value="";
+const syncing = ref(false),
+  syncNote = ref("");
+let request = 0;
+async function syncCalendar(manual = false) {
+  const token = ++request;
+  syncing.value = true;
+  syncNote.value = "";
   try {
-    const calendar=await fetchCalendar();
-    if(token!==request)return;
-    const initial=!s.value.synced;
-    let b=copy(s.value);
-    if(initial && raw){
-      try {b=readState(raw,{...b,calendar,synced:Date.now()})}
-      catch {syncNote.value="舊班表與最新行事曆衝突，原資料已保留。";return}
-    }
-    const diff=year.filter(d=>calendar[d]!==b.calendar[d]);
-    if(diff.length && raw && !initial){
-      if(!manual){
-        syncNote.value="有新的假日資料，請按「更新行事曆」檢視變更。";
+    const calendar = await fetchCalendar(y);
+    if (token !== request) return;
+    const initial = !s.value.synced;
+    let b = copy(s.value);
+    if (initial && raw) {
+      try {
+        b = readState(raw, { ...b, calendar, synced: Date.now() });
+      } catch {
+        syncNote.value = "舊班表與最新行事曆衝突，原資料已保留。";
         return;
       }
-      const changes=diff.map(d=>fmt(d)+" "+(b.calendar[d]||"無")+" → "+(calendar[d]||"無"));
-      if(!confirm("套用以下變更？自訂假日優先保留。\n"+changes.join("\n"))){
-        syncNote.value="保留原班表。";return;
+    }
+    const diff = year.filter((d) => calendar[d] !== b.calendar[d]);
+    if (diff.length && raw && !initial) {
+      if (!manual) {
+        syncNote.value = "有新的假日資料，請按「更新行事曆」檢視變更。";
+        return;
+      }
+      const changes = diff.map(
+        (d) =>
+          fmt(d) +
+          " " +
+          (b.calendar[d] || "無") +
+          " → " +
+          (calendar[d] || "無"),
+      );
+      if (!confirm("套用以下變更？自訂假日優先保留。\n" + changes.join("\n"))) {
+        syncNote.value = "保留原班表。";
+        return;
       }
     }
     // Keep removed sources when the user has already assigned or edited them.
-    for(const d of diff) if(!calendar[d] && !b.extra[d] && (b.targets[d]||b.move.includes(d)||b.off.includes(d)||b.waived.includes(d)))
-      b.extra[d]=b.calendar[d];
-    b.calendar=calendar;
-    b.synced=Date.now();
-    if(!valid(b)||(!initial && conflicts(s.value,b).length)){
-      syncNote.value="更新會影響已鎖定或已安排的日期，已保留原班表。請檢查 "+diff.map(fmt).join("、");return;
+    for (const d of diff)
+      if (
+        !calendar[d] &&
+        !b.extra[d] &&
+        (b.targets[d] ||
+          b.move.includes(d) ||
+          b.off.includes(d) ||
+          b.waived.includes(d))
+      )
+        b.extra[d] = b.calendar[d];
+    if (!b.spring.length) b.spring = springRange(calendar);
+    b.calendar = calendar;
+    b.synced = Date.now();
+    if (!valid(b) || (!initial && conflicts(s.value, b).length)) {
+      syncNote.value =
+        "更新會影響已鎖定或已安排的日期，已保留原班表。請檢查 " +
+        diff.map(fmt).join("、");
+      return;
     }
-    if(localStorage.getItem(key)!==raw){syncNote.value="其他分頁已更新，請重新整理。";return}
-    const str=JSON.stringify(b);
-    localStorage.setItem(key,str);
-    raw=str;
-    s.value=b;
-    if(diff.length){past.value=[];future.value=[]}
-    else for(const previous of [...past.value,...future.value])previous.synced=b.synced;
-    syncNote.value="已從 API 載入 "+keys(calendar).length+" 個國定假日。";
-  }catch{
-    if(token===request)syncNote.value=s.value.synced?"更新失敗，使用上次 API 同步資料。":"無法載入 2027 年行事曆，請確認網路連線及瀏覽器儲存權限後重試。";
-  }finally{if(token===request)syncing.value=false}
+    if (localStorage.getItem(key) !== raw) {
+      syncNote.value = "其他分頁已更新，請重新整理。";
+      return;
+    }
+    const str = JSON.stringify(b);
+    localStorage.setItem(key, str);
+    raw = str;
+    s.value = b;
+    if (diff.length) {
+      past.value = [];
+      future.value = [];
+    } else
+      for (const previous of [...past.value, ...future.value])
+        previous.synced = b.synced;
+    syncNote.value = "已從 API 載入 " + keys(calendar).length + " 個國定假日。";
+  } catch {
+    if (token === request)
+      syncNote.value = s.value.synced
+        ? "更新失敗，使用上次 API 同步資料。"
+        : "無法載入 " + y + " 年行事曆，請確認網路連線及瀏覽器儲存權限後重試。";
+  } finally {
+    if (token === request) syncing.value = false;
+  }
 }
-if(!error.value)void syncCalendar();
+if (!error.value) void syncCalendar();
 </script>
 <template>
   <div class="screen">
@@ -441,29 +546,56 @@ if(!error.value)void syncCalendar();
             <i :class="'pi pi-' + icons[i]"></i>{{ t }}
           </button>
         </nav>
-        <span v-if="s.synced" class="saved"
-          ><i class="pi pi-check-circle"></i>
-          {{ raw ? "已儲存於本機" : "本機儲存" }}</span
-        >
+        <div class="year-tools">
+          <select aria-label="選擇年份" :value="y" @change="switchYear">
+            <option v-for="n in years" :key="n" :value="n">{{ n }} 年</option>
+          </select>
+          <button class="link" @click="show('操作指南')">
+            <i class="pi pi-question-circle" />操作指南
+          </button>
+        </div>
       </div>
     </header>
     <main class="wrap" v-if="!s.synced">
       <section aria-live="polite">
-        <h2>{{ syncing ? '正在載入 2027 年行事曆…' : '尚未載入行事曆' }}</h2>
-        <p>{{ error || syncNote || '首次使用須連線至 TaiwanCalendar 取得國定假日。' }}</p>
-        <button v-if="!syncing && !error" class="primary" @click="syncCalendar()">重新載入</button>
+        <h2>
+          {{ syncing ? "正在載入 " + y + " 年行事曆…" : "尚未載入行事曆" }}
+        </h2>
+        <p>
+          {{
+            error ||
+            syncNote ||
+            "首次使用須連線至 TaiwanCalendar 取得國定假日。"
+          }}
+        </p>
+        <button
+          v-if="!syncing && !error"
+          class="primary"
+          @click="syncCalendar()"
+        >
+          重新載入
+        </button>
       </section>
     </main>
     <main class="wrap" v-else>
       <p v-if="error" class="alert">{{ error }}</p>
       <template v-if="tab === 0">
+        <div class="onboard" v-if="!s.ready">
+          <div>
+            <b>先選定 {{ y }} 年每週休息的兩天</b>
+            <div>下方是預覽。設定後可逐月修改，再點日期安排代班或調休。</div>
+          </div>
+          <button class="primary" @click="show('固定週休')">
+            開始設定週休
+          </button>
+        </div>
         <div class="tools">
           <div class="row">
             <button aria-label="上個月" :disabled="m === 1" @click="m--">
               <i class="pi pi-chevron-left" />
             </button>
             <select class="month" aria-label="選擇月份" v-model="m">
-              <option v-for="n in months" :value="n">2027 年 {{ n }} 月</option>
+              <option v-for="n in months" :value="n">{{ n }} 月</option>
             </select>
             <button aria-label="下個月" :disabled="m === 12" @click="m++">
               <i class="pi pi-chevron-right" />
@@ -606,10 +738,10 @@ if(!error.value)void syncCalendar();
       ></template>
       <template v-if="tab === 1">
         <div class="tools">
-          <h1>2027 年度假日管理</h1>
+          <h1>{{ y }} 年度假日管理</h1>
           <div class="row">
             <button
-              :disabled="s.locks.includes(2)"
+              :disabled="springDays(s.calendar).some((d) => locked(s, d))"
               @click="show('春節連休期間')"
             >
               春節連休 {{ fmt(s.spring[0]) }} – {{ fmt(s.spring[1]) }}</button
@@ -621,11 +753,18 @@ if(!error.value)void syncCalendar();
         <section class="ledger">
           <div class="between">
             <div aria-live="polite">
-              <a :href="calendarUrl" target="_blank" rel="noopener noreferrer">TaiwanCalendar</a>
-              · 上次更新 {{new Date(s.synced).toLocaleString('zh-TW')}}
-              <p>{{ syncing ? '正在載入年度行事曆…' : syncNote }}</p>
+              <a
+                :href="calendarUrl(y)"
+                target="_blank"
+                rel="noopener noreferrer"
+                >TaiwanCalendar</a
+              >
+              · 上次更新 {{ new Date(s.synced).toLocaleString("zh-TW") }}
+              <p>{{ syncing ? "正在載入年度行事曆…" : syncNote }}</p>
             </div>
-            <button :disabled="syncing || !!error" @click="syncCalendar(true)">更新行事曆</button>
+            <button :disabled="syncing || !!error" @click="syncCalendar(true)">
+              更新行事曆
+            </button>
           </div>
           <h3>全年待安排 {{ p.pending.length }} 天</h3>
           <p>
@@ -645,10 +784,18 @@ if(!error.value)void syncCalendar();
               status(d)
             }}</span>
             <div class="row" v-if="!locked(s, d)">
-              <button v-if="p.due[d] === 3" :disabled="!s.ready" @click="waive(d)">
+              <button
+                v-if="p.due[d] === 3"
+                :disabled="!s.ready"
+                @click="waive(d)"
+              >
                 {{ s.waived.includes(d) ? "改回週休並補假" : "列為國定假日" }}
               </button>
-              <button v-if="p.due[d] && !s.waived.includes(d)" :disabled="!s.ready" @click="pick(d)">
+              <button
+                v-if="p.due[d] && !s.waived.includes(d)"
+                :disabled="!s.ready"
+                @click="pick(d)"
+              >
                 {{ s.targets[d] ? "改期" : "安排" + labels[p.due[d]] }}
               </button>
               <button
@@ -702,11 +849,14 @@ if(!error.value)void syncCalendar();
           </section>
           <section>
             <h3>重設與清空</h3>
-            <p>重設保留社區名稱和固定週休。清空將移除本機全部排班設定。</p>
+            <p>
+              重設保留社區名稱和固定週休。清空只移除
+              {{ y }} 年資料，其他年份不受影響。
+            </p>
             <div class="row">
               <button @click="reset(0)">重設 {{ m }} 月</button
               ><button @click="reset(1)">重設全年</button
-              ><button class="danger" @click="reset(2)">清空全部資料</button>
+              ><button class="danger" @click="reset(2)">清空本年度資料</button>
             </div>
           </section>
         </div></template
@@ -720,6 +870,42 @@ if(!error.value)void syncCalendar();
         </button>
       </div>
       <div class="actions">
+        <template v-if="mode === '操作指南'">
+          <ol class="guide">
+            <li>
+              <b>選年份，設定週休</b
+              >每年首次使用需連網。選兩個固定休息日並儲存，之後修改只套用當月。
+            </li>
+            <li>
+              <b>核對國定假日</b
+              >在「年度假日管理」調整春節區間。取消勾選會移除額度，想保留額度請選「移假」。
+            </li>
+            <li>
+              <b>安排補假與移假</b
+              >點「全年待安排」的節日，切換月份，選綠色「可安排」日期。若顯示「會連休」，請另選一天。
+            </li>
+            <li>
+              <b>調整每日出勤</b
+              >點工作日可設代班，點週休可單次調休。若排錯，可用復原或點日期撤銷。
+            </li>
+            <li>
+              <b>確認、匯出及備份</b
+              >到「系統設定」填社區名稱。回月排班鎖定月份、匯出 Excel 或
+              PDF。換裝置前請分年度下載 JSON 備份。
+            </li>
+          </ol>
+          <button
+            class="primary"
+            v-if="s.synced && !s.ready"
+            @click="
+              nav(0);
+              show('固定週休');
+            "
+          >
+            設定固定週休
+          </button>
+          <button v-else class="primary" @click="close">關閉指南</button>
+        </template>
         <template v-if="mode === '固定週休'"
           ><p>
             {{
@@ -786,9 +972,14 @@ if(!error.value)void syncCalendar();
               轉為待移假
             </button>
             <button v-if="p.due[selected] === 3" @click="waive(selected)">
-              {{ s.waived.includes(selected) ? "改回週休並補假" : "列為國定假日" }}
+              {{
+                s.waived.includes(selected) ? "改回週休並補假" : "列為國定假日"
+              }}
             </button>
-            <button v-if="p.due[selected] && !s.waived.includes(selected)" @click="pick(selected)">
+            <button
+              v-if="p.due[selected] && !s.waived.includes(selected)"
+              @click="pick(selected)"
+            >
               {{ status(selected) }} · 選擇日期
             </button>
             <button
@@ -828,8 +1019,8 @@ if(!error.value)void syncCalendar();
         <template v-if="mode === '新增假日'"
           ><input
             type="date"
-            min="2027-01-01"
-            max="2027-12-31"
+            :min="y + '-01-01'"
+            :max="y + '-12-31'"
             v-model="newDate"
           /><input
             v-model="newName"
@@ -843,7 +1034,7 @@ if(!error.value)void syncCalendar();
           </p>
           <label v-for="i in [0, 1]"
             >{{ i ? "結束" : "開始" }}日期　<select v-model="spring[i]">
-              <option v-for="d in [35, 36, 37, 38, 39]" :value="d">
+              <option v-for="d in springDays(s.calendar)" :value="d">
                 {{ fmt(d) }}
               </option>
             </select></label

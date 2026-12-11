@@ -1,4 +1,4 @@
-import { day, week, dow, labels } from "./model";
+import { datesFor, week, labels } from "./model";
 export function save(blob: Blob, name: string) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -6,7 +6,8 @@ export function save(blob: Blob, name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
-export function rows(ds: number[], k: number[]) {
+export function rows(ds: number[], k: number[], y: number) {
+  const { day, dow } = datesFor(y);
   return [
     ["日期", "星期", "簽到", "休假日", "簽退"],
     ...ds.map((d) => [

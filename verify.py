@@ -10,6 +10,7 @@ with sync_playwright() as pw:
  p.on("dialog",lambda d:d.accept())
  api="**/2027.json"
  p.route(api,lambda route:route.abort())
+ p.add_init_script("if(!localStorage.getItem('community-scheduler:selected'))localStorage.setItem('community-scheduler:selected','2027')")
  p.goto("http://127.0.0.1:5187/")
  p.get_by_text("重新載入",exact=True).wait_for()
  assert p.locator(".cell").count()==0
@@ -74,7 +75,7 @@ with sync_playwright() as pw:
  click('系統設定')
  with p.expect_download() as z: click('下載 JSON 備份')
  path=z.value.path()
- click("清空全部資料")
+ click("清空本年度資料")
  click("系統設定")
  p.locator('input[type=file]').set_input_files(path)
  p.locator(".month").wait_for()
@@ -94,4 +95,21 @@ with sync_playwright() as pw:
   assert len(re.findall(rb'/Type\s*/Page\b',p.pdf(prefer_css_page_size=True)))==1
  print(errors)
  assert not errors
+ p.set_viewport_size({"width":390,"height":844})
+ for y in [2024,2025,2026,2027]:
+  with p.expect_response("**/"+str(y)+".json") as resp:
+   p.get_by_label("選擇年份").select_option(str(y))
+  assert resp.value.ok
+  p.locator(".month").select_option("2")
+  assert p.locator(".cell").count()==(29 if y==2024 else 28)
+  assert p.locator("article h2").inner_text().find(str(y-1911)+"年2月")>=0
+  assert p.locator(".onboard").count()==(0 if y==2027 else 1)
+  if y==2024:
+   snap("leap")
+   click("操作指南")
+   click("設定固定週休")
+   click("儲存週休")
+  click("年度假日管理")
+  print(y,p.get_by_text("春節連休",exact=False).first.inner_text())
+  assert p.evaluate("document.documentElement.scrollWidth<=innerWidth")
  b.close()

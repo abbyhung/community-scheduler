@@ -574,6 +574,102 @@ h3 {
   size: A4 portrait;
   margin: 10mm;
 }
+.year-tools,
+.onboard {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.year-tools select {
+  padding: 6px 9px;
+  font-size: 15px;
+}
+.onboard {
+  justify-content: space-between;
+  padding: 16px 20px;
+  background: #e7f0fc;
+  border: 1px solid #cfdef2;
+  border-radius: 12px;
+  margin-bottom: 20px;
+  color: #364e69;
+  font-size: 14px;
+}
+.onboard b {
+  font-size: 16px;
+  color: #153e74;
+  display: block;
+  margin-bottom: 4px;
+}
+.onboard button {
+  flex-shrink: 0;
+}
+.guide {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.guide li {
+  position: relative;
+  padding: 0 0 15px 38px;
+  color: #4e647c;
+  font-size: 14px;
+  counter-increment: step;
+}
+.guide li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  background: #e7f0fc;
+  color: #1853a5;
+  font-weight: 700;
+  width: 27px;
+  line-height: 27px;
+  text-align: center;
+  border-radius: 50%;
+}
+.guide b {
+  display: block;
+  color: #172e49;
+  font-size: 16px;
+  margin-bottom: 4px;
+}
+.ledger > .between {
+  flex-wrap: wrap;
+}
+@media (max-width: 990px) {
+  .top {
+    height: auto;
+    flex-wrap: wrap;
+    padding-top: 10px;
+    flex-direction: row;
+    align-items: center;
+  }
+  .top nav {
+    order: 3;
+    width: 100%;
+    justify-content: space-around;
+  }
+}
+@media (max-width: 530px) {
+  .year-tools {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .top nav {
+    justify-content: space-between;
+  }
+  .onboard {
+    align-items: start;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+  }
+  .onboard button {
+    width: 100%;
+  }
+}
 @media print {
   .screen {
     display: none;
