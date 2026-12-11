@@ -1,16 +1,36 @@
 import { expect, it } from "vitest";
+import { parseCalendar } from "../src/calendar";
+it("API 的新增節日進入排班，排除週末與辦公補假，手動調整優先",()=>{
+  const rows=year.map(d=>({date:new Date(Date.UTC(2027,0,d)).toISOString().slice(0,10).replaceAll("-",""),isHoliday:true,description:holidays[d]||""}));
+  rows[39].description="補假";
+  rows[99].description="新增節日";
+  const b=fresh();
+  b.calendar=parseCalendar(rows.reverse());
+  expect(plan(b).names[100]).toBe("新增節日");
+  expect(plan(b).names[40]).toBeUndefined();
+  expect(keys(b.calendar)).toHaveLength(17);
+  b.extra[100]="自訂名稱";
+  b.off.push(100);
+  expect(plan(b).names[100]).toBe("自訂名稱");
+  expect(plan(b).k[100]).toBe(0);
+  expect(()=>parseCalendar(rows.slice(1))).toThrow();
+  rows[0]=rows[1];
+  expect(()=>parseCalendar(rows)).toThrow();
+});
 import {
   year,
   id,
   keys,
   plan,
-  fresh,
+  fresh as empty,
   valid,
   conflicts,
   copy,
-  holidays,
   month,
 } from "../src/model";
+const holidays = Object.fromEntries([1,35,36,37,38,39,59,94,95,121,160,258,271,283,298,359].map(d=>[d,"測試節日"]));
+const fresh=()=>({...empty(),calendar:{...holidays}});
+it("首次啟動沒有預載假日",()=>expect(empty().calendar).toEqual({}));
 it("全年完整且不重複套用政府辦公補假", () => {
   expect(year.length).toBe(365);
   expect(keys(holidays)).toHaveLength(16);

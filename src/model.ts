@@ -8,16 +8,11 @@ export const id = (m: number, n: number) =>
   (Date.UTC(2027, m - 1, n) - Date.UTC(2027, 0, 0)) / 86400000;
 export const week = "日一二三四五六";
 export const months = Array.from({ length: 12 }, (_, i) => i + 1);
-export const holidays: Record<number, string> = {};
-for (const pair of "1/1元旦 2/4小年夜 2/5除夕 2/6初一 2/7初二 2/8初三 2/28和平紀念日 4/4兒童節 4/5清明節 5/1勞動節 6/9端午節 9/15中秋節 9/28教師節 10/10國慶日 10/25臺灣光復節 12/25行憲紀念日".split(
-  " ",
-)) {
-  const [, m, n, name] = pair.match(/(\d+)\/(\d+)(.+)/)!;
-  holidays[id(+m, +n)] = name;
-}
 export const labels = ["出勤", "週休", "國定假日", "補假", "移假", "代班"];
 export const fresh = () => ({
   version: 1,
+  calendar: {} as Record<number,string>,
+  synced: 0,
   name: "",
   weeks: months.map(() => [1, 4]),
   ready: false,
@@ -37,7 +32,7 @@ export const locked = (s: State, d: number) => s.locks.includes(month(d));
 export const keys = (o: object) => Object.keys(o).map(Number);
 export function plan(s: State) {
   const k = Array(367).fill(0) as number[],
-    names = { ...holidays, ...s.extra },
+    names = { ...s.calendar, ...s.extra },
     due: Record<number, number> = {},
     from: Record<number, number> = {},
     bad: number[] = [],
@@ -172,10 +167,11 @@ export function valid(s: State) {
     s.spring.length !== 2 ||
     !s.spring.every((d) => Number.isInteger(d) && d >= 35 && d <= 39) ||
     s.spring[0] > s.spring[1] ||
+    !obj(s.calendar) || !s.calendar[1] || !Number.isSafeInteger(s.synced) ||
+    !keys(s.calendar).every(d=>typeof s.calendar[d] === "string" && s.calendar[d].trim() && s.calendar[d].length <= 80) ||
     !obj(s.extra) ||
     !keys(s.extra).every(
       (d) =>
-        !holidays[d] &&
         typeof s.extra[d] === "string" &&
         s.extra[d].length <= 24 &&
         s.extra[d].trim(),

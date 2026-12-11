@@ -21,17 +21,25 @@ import {
   type State,
 } from "./model";
 import { save, rows, output } from "./export";
+import { fetchCalendar, calendarUrl } from "./calendar";
+function readState(text:string, source?:State):State {
+  const b=JSON.parse(text);
+  b.waived ??= [];
+  if(source){
+    b.calendar=source.calendar;
+    b.synced=source.synced;
+  }
+  if(!valid(b)) throw Error();
+  return b;
+}
 const key = "community-scheduler:2027:v1";
 const error = ref(""),
   s = ref(fresh());
 let raw: string | null = null;
 try {
   raw = localStorage.getItem(key);
-  if (raw) {
-    const old = JSON.parse(raw);
-    old.waived ??= [];
-    if (!valid(old)) throw Error();
-    s.value = old;
+  if (raw && JSON.parse(raw).synced > 0) {
+    s.value = readState(raw);
   }
 } catch {
   error.value = "無法讀取原資料，請先備份或還原。";
@@ -105,6 +113,7 @@ function write(b: State, clear = false) {
     return false;
   }
   s.value = b;
+  if(clear) void syncCalendar();
   origin.value = 0;
   close();
   return true;
@@ -320,11 +329,10 @@ async function restore(e: Event) {
   if (!f) return;
   try {
     if (f.size > 500000) throw Error();
-    const b = JSON.parse(await f.text());
-    b.waived ??= [];
-    if (!valid(b)) throw Error();
+    const b = readState(await f.text(),s.value);
     if (s.value.locks.length) return alert("請先解除月份鎖定。");
     if (confirm("以備份覆蓋本機全年資料？") && write(b)) {
+      request++;syncing.value=false;syncNote.value="已還原排班設定，沿用目前 API 行事曆。";
       past.value = [];
       future.value = [];
       tab.value = 0;
@@ -369,6 +377,53 @@ function nav(i: number) {
   tab.value = i;
   origin.value = 0;
 }
+const syncing=ref(false), syncNote=ref("");
+let request=0;
+async function syncCalendar(manual=false){
+  const token=++request;
+  syncing.value=true;
+  syncNote.value="";
+  try {
+    const calendar=await fetchCalendar();
+    if(token!==request)return;
+    const initial=!s.value.synced;
+    let b=copy(s.value);
+    if(initial && raw){
+      try {b=readState(raw,{...b,calendar,synced:Date.now()})}
+      catch {syncNote.value="舊班表與最新行事曆衝突，原資料已保留。";return}
+    }
+    const diff=year.filter(d=>calendar[d]!==b.calendar[d]);
+    if(diff.length && raw && !initial){
+      if(!manual){
+        syncNote.value="有新的假日資料，請按「更新行事曆」檢視變更。";
+        return;
+      }
+      const changes=diff.map(d=>fmt(d)+" "+(b.calendar[d]||"無")+" → "+(calendar[d]||"無"));
+      if(!confirm("套用以下變更？自訂假日優先保留。\n"+changes.join("\n"))){
+        syncNote.value="保留原班表。";return;
+      }
+    }
+    // Keep removed sources when the user has already assigned or edited them.
+    for(const d of diff) if(!calendar[d] && !b.extra[d] && (b.targets[d]||b.move.includes(d)||b.off.includes(d)||b.waived.includes(d)))
+      b.extra[d]=b.calendar[d];
+    b.calendar=calendar;
+    b.synced=Date.now();
+    if(!valid(b)||(!initial && conflicts(s.value,b).length)){
+      syncNote.value="更新會影響已鎖定或已安排的日期，已保留原班表。請檢查 "+diff.map(fmt).join("、");return;
+    }
+    if(localStorage.getItem(key)!==raw){syncNote.value="其他分頁已更新，請重新整理。";return}
+    const str=JSON.stringify(b);
+    localStorage.setItem(key,str);
+    raw=str;
+    s.value=b;
+    if(diff.length){past.value=[];future.value=[]}
+    else for(const previous of [...past.value,...future.value])previous.synced=b.synced;
+    syncNote.value="已從 API 載入 "+keys(calendar).length+" 個國定假日。";
+  }catch{
+    if(token===request)syncNote.value=s.value.synced?"更新失敗，使用上次 API 同步資料。":"無法載入 2027 年行事曆，請確認網路連線及瀏覽器儲存權限後重試。";
+  }finally{if(token===request)syncing.value=false}
+}
+if(!error.value)void syncCalendar();
 </script>
 <template>
   <div class="screen">
@@ -377,7 +432,7 @@ function nav(i: number) {
         <strong
           ><i class="pi pi-calendar-clock logo"></i>社區清潔排班系統</strong
         >
-        <nav>
+        <nav v-if="s.synced">
           <button
             v-for="(t, i) in tabs"
             :class="{ active: tab === i }"
@@ -386,13 +441,20 @@ function nav(i: number) {
             <i :class="'pi pi-' + icons[i]"></i>{{ t }}
           </button>
         </nav>
-        <span class="saved"
+        <span v-if="s.synced" class="saved"
           ><i class="pi pi-check-circle"></i>
           {{ raw ? "已儲存於本機" : "本機儲存" }}</span
         >
       </div>
     </header>
-    <main class="wrap">
+    <main class="wrap" v-if="!s.synced">
+      <section aria-live="polite">
+        <h2>{{ syncing ? '正在載入 2027 年行事曆…' : '尚未載入行事曆' }}</h2>
+        <p>{{ error || syncNote || '首次使用須連線至 TaiwanCalendar 取得國定假日。' }}</p>
+        <button v-if="!syncing && !error" class="primary" @click="syncCalendar()">重新載入</button>
+      </section>
+    </main>
+    <main class="wrap" v-else>
       <p v-if="error" class="alert">{{ error }}</p>
       <template v-if="tab === 0">
         <div class="tools">
@@ -557,6 +619,14 @@ function nav(i: number) {
           </div>
         </div>
         <section class="ledger">
+          <div class="between">
+            <div aria-live="polite">
+              <a :href="calendarUrl" target="_blank" rel="noopener noreferrer">TaiwanCalendar</a>
+              · 上次更新 {{new Date(s.synced).toLocaleString('zh-TW')}}
+              <p>{{ syncing ? '正在載入年度行事曆…' : syncNote }}</p>
+            </div>
+            <button :disabled="syncing || !!error" @click="syncCalendar(true)">更新行事曆</button>
+          </div>
           <h3>全年待安排 {{ p.pending.length }} 天</h3>
           <p>
             勾選代表保留休假額度。取消勾選會移除額度，保留額度另選日期請用「移假」。

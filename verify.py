@@ -8,7 +8,29 @@ with sync_playwright() as pw:
  errors=[]
  p.on("pageerror",lambda e: errors.append(str(e)))
  p.on("dialog",lambda d:d.accept())
+ api="**/2027.json"
+ p.route(api,lambda route:route.abort())
  p.goto("http://127.0.0.1:5187/")
+ p.get_by_text("重新載入",exact=True).wait_for()
+ assert p.locator(".cell").count()==0
+ p.unroute(api)
+ with p.expect_response(api) as response:
+  p.get_by_text("重新載入",exact=True).click()
+ assert response.value.ok
+ p.locator(".cell").first.wait_for()
+ p.evaluate("""() => {
+ const key='community-scheduler:2027:v1', state=JSON.parse(localStorage.getItem(key))
+ delete state.calendar; delete state.synced; state.off=[59]; state.locks=[3]
+ localStorage.setItem(key,JSON.stringify(state))
+ }""")
+ p.reload()
+ p.locator(".cell").first.wait_for()
+ assert p.evaluate("""() => {
+ const state=JSON.parse(localStorage.getItem('community-scheduler:2027:v1'))
+ return state.synced>0 && state.off.includes(59) && state.locks.includes(3)
+ }""")
+ p.evaluate("localStorage.clear()")
+ p.reload()
  p.wait_for_load_state("networkidle")
  def click(t): p.get_by_text(t,exact=True).first.click()
  def snap(name):
@@ -24,6 +46,7 @@ with sync_playwright() as pw:
  p.reload()
  p.wait_for_load_state("networkidle")
  click("年度假日管理")
+ assert "初二" in p.locator(".ledger").inner_text()
  click("改回週休並補假")
  assert "待補假" in p.locator(".entry").nth(1).inner_text()
  click("月排班")
