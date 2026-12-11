@@ -1,0 +1,794 @@
+<script setup lang="ts">
+import { ref, computed, nextTick } from "vue";
+import Button from "primevue/button";
+import {
+  year,
+  months,
+  week,
+  day,
+  dow,
+  fmt,
+  month,
+  id,
+  fresh,
+  plan,
+  keys,
+  valid,
+  copy,
+  labels,
+  conflicts,
+  locked,
+  type State,
+} from "./model";
+import { save, rows, output } from "./export";
+const key = "community-scheduler:2027:v1";
+const error = ref(""),
+  s = ref(fresh());
+let raw: string | null = null;
+try {
+  raw = localStorage.getItem(key);
+  if (raw) {
+    const old = JSON.parse(raw);
+    if (!valid(old)) throw Error();
+    s.value = old;
+  }
+} catch {
+  error.value = "無法讀取原資料，請先備份或還原。";
+}
+const m = ref(1),
+  tab = ref(0),
+  modal = ref<HTMLDialogElement>(),
+  mode = ref(""),
+  selected = ref(1),
+  origin = ref(0),
+  swap = ref(false),
+  draft = ref<number[]>([]),
+  spring = ref<number[]>([]),
+  title = ref(""),
+  newDate = ref(""),
+  newName = ref(""),
+  busy = ref(false);
+const tabs = ["月排班", "年度假日管理", "系統設定"],
+  icons = ["calendar", "list", "cog"];
+const past = ref<State[]>([]),
+  future = ref<State[]>([]);
+const p = computed(() => plan(s.value)),
+  ds = computed(() => year.filter((d) => month(d) === m.value)),
+  count = computed(() =>
+    labels.map((_, i) => ds.value.filter((d) => p.value.k[d] === i).length),
+  );
+const grid = computed(() => {
+  const n = dow(ds.value[0]);
+  return Array.from(
+    { length: Math.ceil((n + ds.value.length) / 7) * 7 },
+    (_, i) => ds.value[0] + i - n,
+  );
+});
+const frozen = computed(() => s.value.locks.includes(m.value));
+const heading = computed(() =>
+  [s.value.name, "民國116年" + m.value + "月", "清潔人員出席簽到表"]
+    .filter(Boolean)
+    .join(" "),
+);
+const printRows = computed(() => rows(ds.value, p.value.k));
+const warn = computed(() =>
+  p.value.warnings.filter((d) => month(d) === m.value),
+);
+const toggle = (a: number[], d: number) =>
+  a.includes(d) ? a.filter((v) => v !== d) : [...a, d];
+const except = (a: number[], d: number) => a.filter((v) => v !== d);
+function close() {
+  modal.value?.close();
+}
+function show(t: string, d = 1) {
+  selected.value = d;
+  mode.value = t;
+  draft.value = [...s.value.weeks[m.value - 1]];
+  spring.value = [...s.value.spring];
+  title.value = s.value.name;
+  modal.value?.showModal();
+}
+function write(b: State, clear = false) {
+  try {
+    if (localStorage.getItem(key) !== raw) {
+      alert("其他分頁已更新資料，請重新整理後再操作。");
+      return false;
+    }
+    const str = clear ? null : JSON.stringify(b);
+    if (str) localStorage.setItem(key, str);
+    else localStorage.removeItem(key);
+    raw = str;
+    error.value = "";
+  } catch {
+    alert("儲存失敗，請檢查瀏覽器的網站資料權限或容量。");
+    return false;
+  }
+  s.value = b;
+  origin.value = 0;
+  close();
+  return true;
+}
+function commit(b: State) {
+  const issues: string[] = [];
+  for (let pass = 0; pass < 366; pass++) {
+    const q = plan(b);
+    if (q.badSwap.length) {
+      for (const d of q.badSwap) {
+        issues.push("撤回調休 " + fmt(d) + " → " + fmt(b.swap[d]));
+        delete b.swap[d];
+      }
+      continue;
+    }
+    if (q.bad.length) {
+      for (const d of q.bad) {
+        issues.push(
+          "解除 " +
+            fmt(d) +
+            " → " +
+            fmt(b.targets[d]) +
+            (q.due[d] ? "，退回待安排" : "，依新週休重算"),
+        );
+        delete b.targets[d];
+      }
+      continue;
+    }
+    if (q.badSub.length) {
+      for (const d of q.badSub) {
+        issues.push("取消代班 " + fmt(d));
+        b.subs = except(b.subs, d);
+      }
+    }
+    break;
+  }
+  const locks = conflicts(s.value, b);
+  if (locks.length)
+    return alert(
+      "異動影響已鎖定日期 " + locks.map(fmt).join("、") + "，請先解除鎖定。",
+    );
+  if (!valid(b)) return alert("設定有衝突，請重新檢查。");
+  if (
+    issues.length &&
+    !confirm("以下日期會受影響，是否繼續？\n" + issues.join("\n"))
+  )
+    return;
+  const old = copy(s.value);
+  if (write(b)) {
+    past.value = [...past.value.slice(-49), old];
+    future.value = [];
+  }
+}
+function change(f: (b: State) => void) {
+  const b = copy(s.value);
+  f(b);
+  commit(b);
+}
+function undo(reverse = false) {
+  const a = reverse ? future : past,
+    b = reverse ? past : future;
+  const old = copy(s.value),
+    v = a.value.at(-1);
+  if (v && write(v)) {
+    a.value.pop();
+    b.value.push(old);
+  }
+}
+function setWeeks() {
+  change((b) => {
+    if (!b.ready) b.weeks = months.map(() => [...draft.value]);
+    else b.weeks[m.value - 1] = [...draft.value];
+    b.ready = true;
+  });
+}
+function flip(e: Event, d: number) {
+  holiday(d, s.value.off.includes(d) ? "恢復" : "取消");
+  (e.target as HTMLInputElement).checked = !s.value.off.includes(d);
+}
+function holiday(d: number, action: string) {
+  change((b) => {
+    b.move = except(b.move, d);
+    b.off = except(b.off, d);
+    delete b.targets[d];
+    if (action === "取消") b.off.push(d);
+    if (action === "移假") b.move.push(d);
+    if (action === "刪除") delete b.extra[d];
+  });
+}
+function add() {
+  const d = id(+newDate.value.slice(5, 7), +newDate.value.slice(8));
+  if (
+    !year.includes(d) ||
+    !newDate.value.startsWith("2027-") ||
+    !newName.value.trim() ||
+    p.value.names[d]
+  )
+    return alert("請選擇沒有節日的 2027 日期並填寫名稱。");
+  change((b) => (b.extra[d] = newName.value.trim()));
+  newName.value = "";
+}
+function pick(d: number, isSwap = false) {
+  swap.value = isSwap;
+  origin.value = d;
+  tab.value = 0;
+  close();
+  m.value = month(s.value.targets[d] || d);
+  window.scrollTo(0, 0);
+}
+const options = computed(() => {
+  const out: Record<number, string> = {},
+    d = origin.value;
+  if (!d) return out;
+  const b = copy(s.value);
+  delete b.targets[d];
+  if (swap.value) delete b.swap[d];
+  const q = plan(b);
+  for (const t of ds.value) {
+    let reason =
+      t === d
+        ? "原日期"
+        : locked(b, t)
+          ? "已鎖定"
+          : q.k[t]
+            ? labels[q.k[t]]
+            : swap.value && q.names[t] && !b.off.includes(t)
+              ? "節日"
+              : [t - 1, t + 1].some((i) =>
+                    i !== d || !swap.value ? !!q.k[i] && q.k[i] !== 5 : false,
+                  )
+                ? "會連休"
+                : "";
+    if (!reason) {
+      const v = copy(b);
+      (swap.value ? v.swap : v.targets)[d] = t;
+      const r = plan(v);
+      if (r.badSwap.includes(d) || r.bad.includes(d) || conflicts(b, v).length)
+        reason = "有衝突";
+    }
+    out[t] = reason;
+  }
+  return out;
+});
+function click(d: number) {
+  if (!origin.value) return show("日期安排", d);
+  if (!options.value[d] && !locked(s.value, origin.value))
+    change((b) => ((swap.value ? b.swap : b.targets)[origin.value] = d));
+}
+function status(d: number) {
+  return s.value.off.includes(d)
+    ? "已取消"
+    : p.value.due[d]
+      ? s.value.targets[d]
+        ? fmt(s.value.targets[d]) + " " + labels[p.value.due[d]]
+        : "待" + labels[p.value.due[d]]
+      : "原日休假";
+}
+function reset(level: number) {
+  const b = copy(s.value),
+    all = level !== 0,
+    inScope = (d: number) => all || month(d) === m.value;
+  const links: string[] = [];
+  for (const map of [b.swap, b.targets])
+    for (const d of keys(map))
+      if (inScope(d) || inScope(map[d])) {
+        links.push(fmt(d) + " → " + fmt(map[d]));
+        delete map[d];
+      }
+  if (b.locks.some((v) => all || v === m.value))
+    return alert("請先解除相關月份鎖定。");
+  for (const d of keys(b.extra)) if (inScope(d)) delete b.extra[d];
+  for (const k of ["off", "move", "subs"] as const)
+    b[k] = b[k].filter((d) => !inScope(d));
+  if (all || m.value === 2) b.spring = [35, 39];
+  if (
+    !confirm(
+      [
+        "重設 " + m.value + " 月手動調整",
+        "重設全年排班，保留名稱與週休",
+        "清空本系統全部資料及操作歷史，無法復原",
+      ][level] +
+        "？" +
+        (links.length ? "\n受影響安排：" + links.join("、") : ""),
+    )
+  )
+    return;
+  if (level === 2) {
+    if (write(fresh(), true)) {
+      past.value = [];
+      future.value = [];
+      m.value = 1;
+      tab.value = 0;
+    }
+  } else commit(b);
+}
+async function restore(e: Event) {
+  const el = e.target as HTMLInputElement,
+    f = el.files?.[0];
+  el.value = "";
+  if (!f) return;
+  try {
+    if (f.size > 500000) throw Error();
+    const b = JSON.parse(await f.text());
+    if (!valid(b)) throw Error();
+    if (s.value.locks.length) return alert("請先解除月份鎖定。");
+    if (confirm("以備份覆蓋本機全年資料？") && write(b)) {
+      past.value = [];
+      future.value = [];
+      tab.value = 0;
+    }
+  } catch {
+    alert("無效的 2027 排班備份，原資料未變更。");
+  }
+}
+async function download(t: string) {
+  busy.value = true;
+  try {
+    if (t === "列印") {
+      close();
+      await nextTick();
+      window.print();
+    } else {
+      await output(t, heading.value, printRows.value);
+      close();
+    }
+  } catch {
+    alert("匯出失敗，請重新載入後再試。");
+  } finally {
+    busy.value = false;
+  }
+}
+function describe(d: number) {
+  return p.value.from[d]
+    ? fmt(p.value.from[d]) + " 調入"
+    : s.value.swap[d]
+      ? "調至 " + fmt(s.value.swap[d])
+      : p.value.names[d] && !s.value.off.includes(d)
+        ? p.value.names[d]
+        : "";
+}
+function backup() {
+  save(
+    new Blob([JSON.stringify(s.value)], { type: "application/json" }),
+    "backup-2027.json",
+  );
+}
+function nav(i: number) {
+  tab.value = i;
+  origin.value = 0;
+}
+</script>
+<template>
+  <div class="screen">
+    <header>
+      <div class="wrap top">
+        <strong
+          ><i class="pi pi-calendar-clock logo"></i>社區清潔排班系統</strong
+        >
+        <nav>
+          <button
+            v-for="(t, i) in tabs"
+            :class="{ active: tab === i }"
+            @click="nav(i)"
+          >
+            <i :class="'pi pi-' + icons[i]"></i>{{ t }}
+          </button>
+        </nav>
+        <span class="saved"
+          ><i class="pi pi-check-circle"></i>
+          {{ raw ? "已儲存於本機" : "本機儲存" }}</span
+        >
+      </div>
+    </header>
+    <main class="wrap">
+      <p v-if="error" class="alert">{{ error }}</p>
+      <template v-if="tab === 0">
+        <div class="tools">
+          <div class="row">
+            <button aria-label="上個月" :disabled="m === 1" @click="m--">
+              <i class="pi pi-chevron-left" />
+            </button>
+            <select class="month" aria-label="選擇月份" v-model="m">
+              <option v-for="n in months" :value="n">2027 年 {{ n }} 月</option>
+            </select>
+            <button aria-label="下個月" :disabled="m === 12" @click="m++">
+              <i class="pi pi-chevron-right" />
+            </button>
+          </div>
+          <div class="row">
+            <button title="復原" :disabled="!past.length" @click="undo()">
+              <i class="pi pi-undo" /></button
+            ><button
+              title="重做"
+              :disabled="!future.length"
+              @click="undo(true)"
+            >
+              <i class="pi pi-refresh" />
+            </button>
+            <button
+              @click="change((b) => (b.locks = toggle(b.locks, m)))"
+              :disabled="!!origin || !s.ready"
+            >
+              <i :class="frozen ? 'pi pi-lock' : 'pi pi-lock-open'" />{{
+                frozen ? "解除鎖定" : "鎖定月份"
+              }}
+            </button>
+            <Button
+              class="primary"
+              icon="pi pi-download"
+              label="匯出班表"
+              :disabled="!!origin || !s.ready"
+              @click="show('匯出班表')"
+            />
+          </div>
+        </div>
+        <div v-if="origin" class="banner">
+          <b
+            >{{ fmt(origin) }}
+            {{
+              swap
+                ? "單次調休"
+                : p.names[origin] + " · " + labels[p.due[origin]]
+            }}</b
+          >選擇可安排日期，可切換月份<button @click="origin = 0">
+            取消選取
+          </button>
+        </div>
+        <div v-if="warn.length" class="alert">
+          本人已連續出勤超過六天：{{ warn.map(fmt).join("、") }}
+        </div>
+        <div class="layout">
+          <section class="calendar">
+            <div class="weekdays">
+              <span v-for="w in week">週{{ w }}</span>
+            </div>
+            <div class="grid">
+              <template v-for="d in grid" :key="d"
+                ><div v-if="month(d) !== m" class="outside">{{ day(d) }}</div>
+                <button
+                  v-else
+                  class="cell"
+                  :class="['k' + p.k[d], { available: origin && !options[d] }]"
+                  :disabled="!!origin && !!options[d]"
+                  @click="click(d)"
+                >
+                  <span class="num"
+                    >{{ day(d)
+                    }}<i
+                      v-if="p.due[d] && !s.targets[d]"
+                      title="待安排"
+                      class="pi pi-clock"
+                  /></span>
+                  <span class="badge">{{
+                    origin ? options[d] || "可安排" : labels[p.k[d]]
+                  }}</span>
+                  <small v-if="!origin">{{ describe(d) }}</small>
+                </button></template
+              >
+            </div>
+          </section>
+          <aside>
+            <section>
+              <div class="between">
+                <h3><i class="pi pi-sliders-h" />固定週休</h3>
+                <button
+                  class="link"
+                  :disabled="frozen || !!origin"
+                  @click="show('固定週休')"
+                >
+                  {{ s.ready ? "修改" : "設定全年" }}
+                </button>
+              </div>
+              <div class="days">
+                <span
+                  v-for="(w, i) in week"
+                  :class="{ on: s.weeks[m - 1].includes(i) }"
+                  >{{ w }}</span
+                >
+              </div>
+              <small v-if="!s.ready">目前為預覽，請選定每週兩個休息日。</small>
+            </section>
+            <section>
+              <div class="between">
+                <h3>本月統計</h3>
+                <small>共 {{ ds.length }} 天</small>
+              </div>
+              <div class="stats">
+                <div v-for="i in [0, 5, 1, 2, 3, 4]" :class="'k' + i">
+                  <span
+                    ><i class="dot" />{{
+                      [
+                        "本人出勤",
+                        "固定週休",
+                        "國定實休",
+                        "補假",
+                        "移假",
+                        "代班",
+                      ][i]
+                    }}</span
+                  ><b>{{ count[i] }} <small>天</small></b>
+                </div>
+              </div>
+            </section>
+            <section>
+              <div class="between">
+                <h3>
+                  全年待安排 <em>{{ p.pending.length }}</em>
+                </h3>
+                <button class="link" @click="nav(1)">查看全部</button>
+              </div>
+              <p v-if="!p.pending.length">全年假日已安排完畢</p>
+              <button
+                class="pending"
+                v-for="d in p.pending.slice(0, 4)"
+                :disabled="locked(s, d) || !s.ready"
+                @click="pick(d)"
+              >
+                <span>{{ fmt(d) }}　{{ p.names[d] }}</span
+                ><small>{{ status(d) }} <i class="pi pi-angle-right" /></small>
+              </button>
+            </section>
+          </aside></div
+      ></template>
+      <template v-if="tab === 1">
+        <div class="tools">
+          <h1>2027 年度假日管理</h1>
+          <div class="row">
+            <button
+              :disabled="s.locks.includes(2)"
+              @click="show('春節連休期間')"
+            >
+              春節連休 {{ fmt(s.spring[0]) }} – {{ fmt(s.spring[1]) }}</button
+            ><button class="primary" @click="show('新增假日')">
+              ＋ 新增假日
+            </button>
+          </div>
+        </div>
+        <section class="ledger">
+          <h3>全年待安排 {{ p.pending.length }} 天</h3>
+          <p>
+            勾選代表保留休假額度。取消勾選會移除額度，保留額度另選日期請用「移假」。
+          </p>
+          <div class="entry" v-for="d in keys(p.names)">
+            <label
+              ><input
+                type="checkbox"
+                :checked="!s.off.includes(d)"
+                :disabled="locked(s, d)"
+                @change="flip($event, d)"
+              />
+              {{ fmt(d) }}（{{ week[dow(d)] }}）{{ p.names[d] }}</label
+            >
+            <span :class="{ amber: p.pending.includes(d) }">{{
+              status(d)
+            }}</span>
+            <div class="row" v-if="!locked(s, d)">
+              <button v-if="p.due[d]" :disabled="!s.ready" @click="pick(d)">
+                {{ s.targets[d] ? "改期" : "安排" + labels[p.due[d]] }}
+              </button>
+              <button
+                v-if="s.targets[d]"
+                @click="change((b) => delete b.targets[d])"
+              >
+                退回待排
+              </button>
+              <button
+                v-if="!p.due[d] && !s.off.includes(d)"
+                @click="holiday(d, '移假')"
+              >
+                移假
+              </button>
+              <button v-if="s.move.includes(d)" @click="holiday(d, '恢復')">
+                恢復原日
+              </button>
+              <button v-if="s.extra[d]" @click="holiday(d, '刪除')">
+                刪除
+              </button>
+            </div>
+            <small v-else>月份已鎖定</small>
+          </div>
+        </section></template
+      >
+      <template v-if="tab === 2"
+        ><h1>系統設定</h1>
+        <div class="settings">
+          <section>
+            <h3>社區名稱</h3>
+            <p>{{ s.name || "尚未設定" }} · 用於簽到表標題</p>
+            <button @click="show('社區名稱')">編輯名稱</button>
+          </section>
+          <section>
+            <h3>資料備份與還原</h3>
+            <p>
+              排班僅儲存在此瀏覽器。清除網站資料或更換裝置前，請下載全年備份。
+            </p>
+            <div class="row">
+              <button @click="backup()">下載 JSON 備份</button
+              ><button @click="($refs.file as HTMLInputElement).click()">
+                還原備份</button
+              ><input
+                hidden
+                ref="file"
+                type="file"
+                accept=".json"
+                @change="restore"
+              />
+            </div>
+          </section>
+          <section>
+            <h3>重設與清空</h3>
+            <p>重設保留社區名稱和固定週休。清空將移除本機全部排班設定。</p>
+            <div class="row">
+              <button @click="reset(0)">重設 {{ m }} 月</button
+              ><button @click="reset(1)">重設全年</button
+              ><button class="danger" @click="reset(2)">清空全部資料</button>
+            </div>
+          </section>
+        </div></template
+      >
+    </main>
+    <dialog ref="modal">
+      <div class="between">
+        <h2>{{ mode }}</h2>
+        <button aria-label="關閉" @click="close">
+          <i class="pi pi-times" />
+        </button>
+      </div>
+      <div class="actions">
+        <template v-if="mode === '固定週休'"
+          ><p>
+            {{
+              s.ready ? "只變更 " + m + " 月" : "首次設定將套用至全年"
+            }}，請選兩天。
+          </p>
+          <div class="days">
+            <button
+              v-for="(w, i) in week"
+              :class="{ on: draft.includes(i) }"
+              @click="draft = toggle(draft, i)"
+            >
+              {{ w }}
+            </button>
+          </div>
+          <button
+            class="primary"
+            :disabled="draft.length !== 2"
+            @click="setWeeks"
+          >
+            儲存週休
+          </button></template
+        >
+        <template v-if="mode === '日期安排'">
+          <h3>
+            {{ fmt(selected) }}（週{{ week[dow(selected)] }}） ·
+            {{ labels[p.k[selected]] }} {{ describe(selected) }}
+          </h3>
+          <p v-if="frozen">本月已鎖定</p>
+          <button
+            v-else-if="!s.ready"
+            class="primary"
+            @click="show('固定週休')"
+          >
+            先設定全年固定週休
+          </button>
+          <template v-else>
+            <button
+              v-if="[0, 5].includes(p.k[selected])"
+              @click="change((b) => (b.subs = toggle(b.subs, selected)))"
+            >
+              {{ p.k[selected] === 5 ? "取消代班，恢復出勤" : "設為代班" }}
+            </button>
+            <button
+              v-if="p.k[selected] === 1 && !p.from[selected]"
+              @click="pick(selected, true)"
+            >
+              單次調休
+            </button>
+            <button
+              v-if="
+                s.swap[selected] || (p.k[selected] === 1 && p.from[selected])
+              "
+              @click="
+                change((b) => delete b.swap[p.from[selected] || selected])
+              "
+            >
+              恢復原週休
+            </button>
+            <button
+              v-if="p.k[selected] === 2"
+              @click="holiday(selected, '移假')"
+            >
+              轉為待移假
+            </button>
+            <button v-if="p.due[selected]" @click="pick(selected)">
+              {{ status(selected) }} · 選擇日期
+            </button>
+            <button
+              v-if="p.k[selected] === 3 || p.k[selected] === 4"
+              @click="change((b) => delete b.targets[p.from[selected]])"
+            >
+              撤銷安排，退回額度
+            </button>
+            <button
+              v-if="s.move.includes(selected)"
+              @click="holiday(selected, '恢復')"
+            >
+              恢復原日
+            </button>
+            <button
+              @click="
+                close();
+                nav(1);
+              "
+            >
+              管理全年假日與補假
+            </button></template
+          ></template
+        >
+        <template v-if="mode === '社區名稱'"
+          ><input
+            v-model="title"
+            placeholder="輸入社區名稱"
+            maxlength="32"
+          /><button
+            class="primary"
+            @click="change((b) => (b.name = title.trim()))"
+          >
+            儲存名稱
+          </button></template
+        >
+        <template v-if="mode === '新增假日'"
+          ><input
+            type="date"
+            min="2027-01-01"
+            max="2027-12-31"
+            v-model="newDate"
+          /><input
+            v-model="newName"
+            placeholder="假日名稱"
+            maxlength="24"
+          /><button class="primary" @click="add">新增</button></template
+        >
+        <template v-if="mode === '春節連休期間'"
+          ><p>
+            區間外的春節假日保留額度，轉為待移假。相鄰週休可從月曆單次調休。
+          </p>
+          <label v-for="i in [0, 1]"
+            >{{ i ? "結束" : "開始" }}日期　<select v-model="spring[i]">
+              <option v-for="d in [35, 36, 37, 38, 39]" :value="d">
+                {{ fmt(d) }}
+              </option>
+            </select></label
+          ><button
+            class="primary"
+            :disabled="spring[0] > spring[1]"
+            @click="change((b) => (b.spring = spring))"
+          >
+            套用期間
+          </button></template
+        >
+        <template v-if="mode === '匯出班表'"
+          ><h3>{{ heading }}</h3>
+          <small>A4 直式 · 單月一頁</small>
+          <p v-if="p.pending.length">
+            全年尚有 {{ p.pending.length }} 天待安排，仍可匯出目前班表。
+          </p>
+          <button
+            v-for="t in ['Excel', 'PDF', '列印']"
+            :disabled="busy"
+            @click="download(t)"
+          >
+            {{ t === "列印" ? "直接列印" : "下載 " + t }}
+          </button></template
+        >
+      </div>
+    </dialog>
+  </div>
+  <article>
+    <h2 :style="{ fontSize: Math.min(16, 500 / heading.length) + 'pt' }">
+      {{ heading }}
+    </h2>
+    <table>
+      <tr v-for="r in printRows">
+        <td v-for="v in r">{{ v }}</td>
+      </tr>
+    </table>
+  </article>
+</template>

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.xlsx
+*.pdf
+*.local
+backup*.json
+*.png
+.env*
+.vite/
+*.tsbuildinfo
+/AGENTS.md
+/docs/agents/

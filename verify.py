@@ -1,0 +1,64 @@
+from playwright.sync_api import sync_playwright
+from pathlib import Path
+import tempfile,zipfile,re
+with sync_playwright() as pw:
+ b=pw.chromium.launch()
+ p=b.new_page(viewport={"width":1440,"height":950})
+ p.set_default_timeout(6500)
+ errors=[]
+ p.on("pageerror",lambda e: errors.append(str(e)))
+ p.on("dialog",lambda d:d.accept())
+ p.goto("http://127.0.0.1:5187/")
+ p.wait_for_load_state("networkidle")
+ def click(t): p.get_by_text(t,exact=True).first.click()
+ def snap(name):
+  p.screenshot(path=name+".png",full_page=True)
+  assert p.evaluate("document.documentElement.scrollWidth<=innerWidth")
+ snap('desktop')
+ click("設定全年")
+ click("儲存週休")
+ p.locator(".month").select_option("2")
+ p.locator(".cell.k0").first.click()
+ click("設為代班")
+ p.reload()
+ p.wait_for_load_state("networkidle")
+ p.locator(".month").select_option("2")
+ assert p.locator(".cell.k5").count()==1
+ p.set_viewport_size({"width":390,"height":844})
+ snap('phone')
+ p.set_viewport_size({"width":1440,"height":950})
+ click("年度假日管理")
+ p.locator('.entry input').nth(1).click()
+ assert not p.locator('.entry input').nth(1).is_checked()
+ p.locator('.entry input').nth(1).click()
+ click('月排班')
+ p.locator(".pending").first.click()
+ p.locator(".month").select_option("3")
+ p.locator(".available").first.click()
+ assert p.locator(".cell.k4,.cell.k3").count()>0
+ click("鎖定月份")
+ click("解除鎖定")
+ click('系統設定')
+ with p.expect_download() as z: click('下載 JSON 備份')
+ path=z.value.path()
+ click("清空全部資料")
+ click("系統設定")
+ p.locator('input[type=file]').set_input_files(path)
+ p.locator(".month").wait_for()
+ for n in (2,3):
+  p.locator(".month").select_option(str(n))
+  for t in ['Excel','PDF']:
+   click('匯出班表')
+   with p.expect_download(timeout=15000) as z: click('下載 '+t)
+   f=z.value.path()
+   if t=='Excel':
+    with zipfile.ZipFile(f) as a:
+     xml=a.read("xl/worksheets/sheet1.xml")
+     assert xml.count(b'<row ')==(30 if n==2 else 33)
+     assert b'portrait' in xml
+   else:assert len(re.findall(rb'/Type\s*/Page\b',f.read_bytes()))==1
+   print(n,t,f.stat().st_size)
+  assert len(re.findall(rb'/Type\s*/Page\b',p.pdf(prefer_css_page_size=True)))==1
+ print(errors)
+ assert not errors
+ b.close()
