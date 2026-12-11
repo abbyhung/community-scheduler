@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick } from "vue";
+import Tour from "./Tour.vue";
+import { watch } from "vue";
 import Button from "primevue/button";
 import {
   datesFor,
@@ -48,6 +50,8 @@ function switchYear(e: Event) {
     return;
   try {
     localStorage.setItem(prefix + "selected", String(target));
+    if (tour.value === 0)
+      sessionStorage.setItem("scheduler-guide", String(target));
     location.reload();
   } catch {
     alert("請允許網站儲存資料後再切換年度。");
@@ -529,6 +533,140 @@ async function syncCalendar(manual = false) {
   }
 }
 if (!error.value) void syncCalendar();
+const tour = ref(-1);
+watch(origin, () => {
+  if (tour.value === 5)
+    nextTick(() => {
+      tourRefresh.value++;
+    });
+});
+const tourRefresh = ref(0);
+const guideSteps = computed(() => [
+  {
+    page: 0,
+    target: ".year-tools select",
+    title: "選擇排班年度",
+    body: "點選年份可載入該年行事曆。各年度的班表分開保存。",
+    action: "使用 " + y + " 年",
+  },
+  {
+    page: 0,
+    target: ".month",
+    title: "選擇排班月份",
+    body: "點亮框中的月份切換月曆，或直接使用目前的月份。",
+    action: "使用 " + m.value + " 月",
+  },
+  {
+    page: 0,
+    target: s.value.ready
+      ? "aside section:first-child .between"
+      : ".onboard button",
+    title: "設定每週兩天休假",
+    body: !s.value.ready
+      ? "選好兩天後按「儲存週休」。首次設定會套用全年。"
+      : frozen.value
+        ? "本月已鎖定。解鎖後才可修改週休。"
+        : "已設定週休。點「修改」只會變更這個月。",
+    action: !s.value.ready ? "設定固定週休" : "保留並繼續",
+  },
+  {
+    page: 0,
+    target: "nav button:nth-child(2)",
+    title: "打開年度假日管理",
+    body: "點選亮框中的「年度假日管理」，查看從行事曆載入的節日。",
+    action: "查看年度假日",
+  },
+  {
+    page: 1,
+    target: ".ledger .entry label",
+    title: "核對國定假日",
+    body: "勾選代表保留休假額度。想換日期請用移假，取消勾選會移除額度。這一步只需查看。",
+    action: "回月曆看待安排",
+  },
+  {
+    page: 0,
+    target: origin.value
+      ? ".month"
+      : p.value.pending.slice(0, 4).some((d) => !locked(s.value, d))
+        ? "aside button.pending:not(:disabled)"
+        : "aside section:last-child .between",
+    title: "安排補假或移假",
+    body: origin.value
+      ? "可依需要切換月份。請結束導覽後點綠色「可安排」的日期，或取消選取。"
+      : p.value.pending.slice(0, 4).some((d) => !locked(s.value, d))
+        ? "點選亮框中的待安排項目，系統會標出可安排日期。這一步可以略過。"
+        : "目前清單沒有可直接安排的日期。可在年度假日管理查看其他紀錄，已鎖定的月份須先解鎖。",
+    action: origin.value ? "前往選日期" : undefined,
+  },
+  {
+    page: 0,
+    target: ".cell.k0, .cell.k1",
+    title: "查看單日安排",
+    body: frozen.value
+      ? "本月已鎖定，可查看日期狀態。"
+      : "點亮框中的日期查看可用操作。出勤日可設代班，週休日可單次調休。只想看看，按關閉即可。",
+  },
+  {
+    page: 2,
+    target: ".settings section:first-child button",
+    title: "填寫社區名稱",
+    body: "點「編輯名稱」輸入要印在簽到表上的社區名稱。也可以先略過。",
+  },
+  {
+    page: 2,
+    target: ".settings section:nth-child(2) .row",
+    title: "備份這一年的排班",
+    body: "排班只存在目前的瀏覽器。更換裝置前，請下載這一年的 JSON 備份。",
+    action: "回月曆看匯出",
+  },
+  {
+    page: 0,
+    target: ".tools .primary",
+    title: "匯出單月簽到表",
+    body: "點「匯出班表」可下載 Excel、PDF 或直接列印。確認完成後，可鎖定月份避免誤改。",
+  },
+]);
+let previousView = 0,
+  previousScroll = 0;
+function beginGuide() {
+  previousView = tab.value;
+  previousScroll = window.scrollY;
+  goGuide(0);
+}
+function endGuide() {
+  tour.value = -1;
+  if (origin.value) return;
+  nav(previousView);
+  nextTick(() => window.scrollTo(0, previousScroll));
+}
+function goGuide(n: number) {
+  if (tour.value === 5 && origin.value && n === 6) {
+    tour.value = -1;
+    return;
+  }
+  if (n >= guideSteps.value.length) return endGuide();
+  if (n === 3 && !s.value.ready) {
+    show("固定週休");
+    return;
+  }
+  nav(guideSteps.value[n].page);
+  tour.value = n;
+}
+function afterDialog() {
+  if (tour.value === 2 && s.value.ready) goGuide(3);
+  else if (tour.value === 6 || tour.value === 7) goGuide(tour.value + 1);
+  else if (tour.value === 9) endGuide();
+}
+watch(
+  () => s.value.synced,
+  (ready) => {
+    if (ready && sessionStorage.getItem("scheduler-guide") === String(y)) {
+      sessionStorage.removeItem("scheduler-guide");
+      goGuide(1);
+    }
+  },
+  { immediate: true },
+);
 </script>
 <template>
   <div class="screen">
@@ -541,7 +679,7 @@ if (!error.value) void syncCalendar();
           <button
             v-for="(t, i) in tabs"
             :class="{ active: tab === i }"
-            @click="nav(i)"
+            @click="tour === 3 && i === 1 ? goGuide(4) : nav(i)"
           >
             <i :class="'pi pi-' + icons[i]"></i>{{ t }}
           </button>
@@ -550,7 +688,11 @@ if (!error.value) void syncCalendar();
           <select aria-label="選擇年份" :value="y" @change="switchYear">
             <option v-for="n in years" :key="n" :value="n">{{ n }} 年</option>
           </select>
-          <button class="link" @click="show('操作指南')">
+          <button
+            class="link"
+            @click="beginGuide"
+            :disabled="!s.synced || !!origin"
+          >
             <i class="pi pi-question-circle" />操作指南
           </button>
         </div>
@@ -585,8 +727,11 @@ if (!error.value) void syncCalendar();
             <b>先選定 {{ y }} 年每週休息的兩天</b>
             <div>下方是預覽。設定後可逐月修改，再點日期安排代班或調休。</div>
           </div>
-          <button class="primary" @click="show('固定週休')">
-            開始設定週休
+          <button
+            class="primary"
+            @click="tour === 2 ? show('固定週休') : beginGuide()"
+          >
+            開始引導排班
           </button>
         </div>
         <div class="tools">
@@ -862,7 +1007,15 @@ if (!error.value) void syncCalendar();
         </div></template
       >
     </main>
-    <dialog ref="modal">
+    <Tour
+      :key="tourRefresh"
+      v-if="tour >= 0"
+      :index="tour"
+      :steps="guideSteps"
+      @go="goGuide"
+      @exit="endGuide"
+    />
+    <dialog ref="modal" @close="afterDialog">
       <div class="between">
         <h2>{{ mode }}</h2>
         <button aria-label="關閉" @click="close">
@@ -870,42 +1023,10 @@ if (!error.value) void syncCalendar();
         </button>
       </div>
       <div class="actions">
-        <template v-if="mode === '操作指南'">
-          <ol class="guide">
-            <li>
-              <b>選年份，設定週休</b
-              >每年首次使用需連網。選兩個固定休息日並儲存，之後修改只套用當月。
-            </li>
-            <li>
-              <b>核對國定假日</b
-              >在「年度假日管理」調整春節區間。取消勾選會移除額度，想保留額度請選「移假」。
-            </li>
-            <li>
-              <b>安排補假與移假</b
-              >點「全年待安排」的節日，切換月份，選綠色「可安排」日期。若顯示「會連休」，請另選一天。
-            </li>
-            <li>
-              <b>調整每日出勤</b
-              >點工作日可設代班，點週休可單次調休。若排錯，可用復原或點日期撤銷。
-            </li>
-            <li>
-              <b>確認、匯出及備份</b
-              >到「系統設定」填社區名稱。回月排班鎖定月份、匯出 Excel 或
-              PDF。換裝置前請分年度下載 JSON 備份。
-            </li>
-          </ol>
-          <button
-            class="primary"
-            v-if="s.synced && !s.ready"
-            @click="
-              nav(0);
-              show('固定週休');
-            "
-          >
-            設定固定週休
-          </button>
-          <button v-else class="primary" @click="close">關閉指南</button>
-        </template>
+        <small v-if="tour >= 0"
+          >操作導覽 {{ tour + 1 }} / {{ guideSteps.length }} ·
+          {{ guideSteps[tour].title }}</small
+        >
         <template v-if="mode === '固定週休'"
           ><p>
             {{

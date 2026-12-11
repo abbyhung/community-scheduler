@@ -603,38 +603,7 @@ h3 {
 .onboard button {
   flex-shrink: 0;
 }
-.guide {
-  padding: 0;
-  margin: 0;
-  list-style: none;
-  counter-reset: step;
-}
-.guide li {
-  position: relative;
-  padding: 0 0 15px 38px;
-  color: #4e647c;
-  font-size: 14px;
-  counter-increment: step;
-}
-.guide li::before {
-  content: counter(step);
-  position: absolute;
-  left: 0;
-  top: 0;
-  background: #e7f0fc;
-  color: #1853a5;
-  font-weight: 700;
-  width: 27px;
-  line-height: 27px;
-  text-align: center;
-  border-radius: 50%;
-}
-.guide b {
-  display: block;
-  color: #172e49;
-  font-size: 16px;
-  margin-bottom: 4px;
-}
+
 .ledger > .between {
   flex-wrap: wrap;
 }
