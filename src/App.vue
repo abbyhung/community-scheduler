@@ -628,12 +628,26 @@ const guideSteps = computed(() => [
 ]);
 let previousView = 0,
   previousScroll = 0;
+const guideDismissedKey = prefix + "guide-dismissed";
+let guideDismissed = false;
+try {
+  guideDismissed = localStorage.getItem(guideDismissedKey) === "1";
+} catch {
+  // An unavailable store must not prevent the page from loading.
+}
 function beginGuide() {
   previousView = tab.value;
   previousScroll = window.scrollY;
   goGuide(0);
 }
 function endGuide() {
+  guideDismissed = true;
+  try {
+    localStorage.setItem(guideDismissedKey, "1");
+    sessionStorage.removeItem("scheduler-guide");
+  } catch {
+    // The current page still remembers the dismissal.
+  }
   tour.value = -1;
   if (origin.value) return;
   nav(previousView);
@@ -641,8 +655,7 @@ function endGuide() {
 }
 function goGuide(n: number) {
   if (tour.value === 5 && origin.value && n === 6) {
-    tour.value = -1;
-    return;
+    return endGuide();
   }
   if (n >= guideSteps.value.length) return endGuide();
   if (n === 3 && !s.value.ready) {
@@ -658,12 +671,19 @@ function afterDialog() {
   else if (tour.value === 9) endGuide();
 }
 watch(
-  () => s.value.synced,
+  () => Boolean(s.value.synced),
   (ready) => {
-    if (ready && sessionStorage.getItem("scheduler-guide") === String(y)) {
-      sessionStorage.removeItem("scheduler-guide");
-      goGuide(1);
+    if (!ready || tour.value >= 0) return;
+    try {
+      if (sessionStorage.getItem("scheduler-guide") === String(y)) {
+        sessionStorage.removeItem("scheduler-guide");
+        goGuide(1);
+        return;
+      }
+    } catch {
+      // Continue with the first-visit check.
     }
+    if (!guideDismissed) beginGuide();
   },
   { immediate: true },
 );

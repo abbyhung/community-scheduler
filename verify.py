@@ -19,6 +19,8 @@ with sync_playwright() as pw:
   p.get_by_text("重新載入",exact=True).click()
  assert response.value.ok
  p.locator(".cell").first.wait_for()
+ p.locator(".coach").get_by_text("選擇排班年度",exact=True).wait_for()
+ p.get_by_text("結束導覽",exact=True).click()
  p.evaluate("""() => {
  const key='community-scheduler:2027:v1', state=JSON.parse(localStorage.getItem(key))
  delete state.calendar; delete state.synced; state.off=[59]; state.locks=[3]
@@ -26,11 +28,12 @@ with sync_playwright() as pw:
  }""")
  p.reload()
  p.locator(".cell").first.wait_for()
+ assert p.locator(".coach").count()==0
  assert p.evaluate("""() => {
  const state=JSON.parse(localStorage.getItem('community-scheduler:2027:v1'))
  return state.synced>0 && state.off.includes(59) && state.locks.includes(3)
  }""")
- p.evaluate("localStorage.clear()")
+ p.evaluate("localStorage.removeItem('community-scheduler:2027:v1')")
  p.reload()
  p.wait_for_load_state("networkidle")
  def click(t): p.get_by_text(t,exact=True).first.click()
@@ -97,6 +100,8 @@ with sync_playwright() as pw:
  assert not errors
  p.set_viewport_size({"width":390,"height":844})
  for y in [2024,2025,2026,2027]:
+  if y==2024:
+   p.evaluate("localStorage.removeItem('community-scheduler:guide-dismissed')")
   with p.expect_response("**/"+str(y)+".json") as resp:
    p.get_by_label("選擇年份").select_option(str(y))
   assert resp.value.ok
@@ -106,7 +111,7 @@ with sync_playwright() as pw:
   assert p.locator(".onboard").count()==(0 if y==2027 else 1)
   if y==2024:
    snap("leap")
-   click("操作指南")
+   assert p.locator(".coach").count()==1
    click("使用 2024 年")
    click("使用 2 月")
    click("設定固定週休")
@@ -120,6 +125,11 @@ with sync_playwright() as pw:
    click("回月曆看匯出")
    click("完成導覽")
    assert p.locator(".coach").count()==0
+   p.reload()
+   p.locator(".cell").first.wait_for()
+   assert p.locator(".coach").count()==0
+   click("操作指南")
+   click("結束導覽")
   click("年度假日管理")
   print(y,p.get_by_text("春節連休",exact=False).first.inner_text())
   assert p.evaluate("document.documentElement.scrollWidth<=innerWidth")
