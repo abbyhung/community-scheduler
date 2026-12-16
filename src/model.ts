@@ -29,6 +29,14 @@ export function springRange(calendar: Record<number, string>) {
 export const week = "日一二三四五六";
 export const months = Array.from({ length: 12 }, (_, i) => i + 1);
 export const labels = ["出勤", "週休", "國定假日", "補假", "移假", "代班"];
+export const overtimeLabels = {
+  am: "上午加班",
+  pm: "下午加班",
+  full: "全天加班",
+  pending: "加班時段待確認",
+} as const;
+export type Overtime = keyof typeof overtimeLabels;
+export const isRestDay = (kind: number) => kind >= 1 && kind <= 4;
 export const fresh = (y: number) => ({
   yearNumber: y,
   version: 1,
@@ -39,6 +47,8 @@ export const fresh = (y: number) => ({
   ready: false,
   locks: [] as number[],
   subs: [] as number[],
+  half: {} as Record<number, "am" | "pm">,
+  overtime: {} as Record<number, Overtime>,
   off: [] as number[],
   waived: [] as number[],
   move: [] as number[],
@@ -48,6 +58,12 @@ export const fresh = (y: number) => ({
   spring: [] as number[],
 });
 export type State = ReturnType<typeof fresh>;
+export function attendanceNotes(s: State, d: number) {
+  return [
+    s.half[d] === "am" ? "上午出勤" : s.half[d] === "pm" ? "下午出勤" : "",
+    overtimeLabels[s.overtime[d]],
+  ].filter(Boolean);
+}
 export const copy = (s: State): State => JSON.parse(JSON.stringify(s));
 export const locked = (s: State, d: number) =>
   s.locks.includes(new Date(Date.UTC(s.yearNumber, 0, d)).getUTCMonth() + 1);
@@ -106,9 +122,18 @@ export function plan(s: State) {
   }
   const available = (t: number) =>
     year.includes(t) && !k[t] && !k[t - 1] && !k[t + 1] && !s.subs.includes(t);
+  const overtimeComp = keys(due).filter(
+    (d) => due[d] === 3 && s.overtime[d] && s.overtime[d] !== "pending",
+  );
   for (const d of keys(s.targets)) {
     const t = s.targets[d];
-    if (t === d || !due[d] || s.waived.includes(d) || !available(t))
+    if (
+      t === d ||
+      !due[d] ||
+      s.waived.includes(d) ||
+      overtimeComp.includes(d) ||
+      !available(t)
+    )
       bad.push(d);
     else {
       k[t] = due[d];
@@ -138,8 +163,12 @@ export function plan(s: State) {
     badSwap,
     badSub,
     warnings,
+    overtimeComp,
     pending: keys(due).filter(
-      (d) => !s.waived.includes(d) && (!s.targets[d] || bad.includes(d)),
+      (d) =>
+        !s.waived.includes(d) &&
+        !overtimeComp.includes(d) &&
+        (!s.targets[d] || bad.includes(d)),
     ),
   };
 }
@@ -158,6 +187,8 @@ export function conflicts(a: State, b: State) {
         x.from[d],
         a.targets[d],
         a.swap[d],
+        a.half[d],
+        a.overtime[d],
         a.off.includes(d),
         a.waived.includes(d),
         a.move.includes(d),
@@ -171,6 +202,8 @@ export function conflicts(a: State, b: State) {
           y.from[d],
           b.targets[d],
           b.swap[d],
+          b.half[d],
+          b.overtime[d],
           b.off.includes(d),
           b.waived.includes(d),
           b.move.includes(d),
@@ -215,6 +248,12 @@ export function valid(s: State) {
         s.calendar[d].trim() &&
         s.calendar[d].length <= 80,
     ) ||
+    !obj(s.half) ||
+    !Object.values(s.half).every((v) => v === "am" || v === "pm") ||
+    !obj(s.overtime) ||
+    !Object.values(s.overtime).every(
+      (v) => typeof v === "string" && Object.hasOwn(overtimeLabels, v),
+    ) ||
     !obj(s.extra) ||
     !keys(s.extra).every(
       (d) =>
@@ -229,6 +268,8 @@ export function valid(s: State) {
   return (
     !p.bad.length &&
     !p.badSub.length &&
+    keys(s.half).every((d) => p.k[d] === 0) &&
+    keys(s.overtime).every((d) => isRestDay(p.k[d])) &&
     s.waived.every((d) => p.due[d] === 3 && !s.targets[d]) &&
     !p.badSwap.length &&
     [...s.off, ...s.move].every((d) => p.names[d]) &&

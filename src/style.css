@@ -639,6 +639,28 @@ h3 {
     width: 100%;
   }
 }
+.attendance-form {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  background: #f3f7fc;
+  border: 1px solid #dbe6f4;
+  border-radius: 10px;
+}
+.attendance-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.cell .attendance-note {
+  color: #124d7f;
+  font-weight: 600;
+}
+.attendance-summary {
+  flex-wrap: wrap;
+  gap: 8px;
+}
 @media print {
   .screen {
     display: none;

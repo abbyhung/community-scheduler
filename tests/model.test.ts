@@ -53,6 +53,19 @@ const fresh = () => ({
   calendar: { ...holidays },
 });
 it("首次啟動沒有預載假日", () => expect(empty(2027).calendar).toEqual({}));
+it("休假日加班停止補假額度，取消加班後恢復待補假", () => {
+  const b = fresh();
+  const holiday = id(2, 4);
+  b.targets[holiday] = id(3, 6);
+  expect(valid(b)).toBe(true);
+  b.overtime[holiday] = "full";
+  expect(plan(b).bad).toContain(holiday);
+  expect(plan(b).pending).not.toContain(holiday);
+  delete b.targets[holiday];
+  expect(valid(b)).toBe(true);
+  delete b.overtime[holiday];
+  expect(plan(b).pending).toContain(holiday);
+});
 it("全年完整且不重複套用政府辦公補假", () => {
   expect(year.length).toBe(365);
   expect(keys(holidays)).toHaveLength(16);

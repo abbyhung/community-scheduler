@@ -10,6 +10,9 @@ import {
   months,
   week,
   fresh,
+  attendanceNotes,
+  isRestDay,
+  type Overtime,
   plan,
   keys,
   valid,
@@ -78,13 +81,23 @@ fetch("https://api.github.com/repos/ruyut/TaiwanCalendar/contents/data", {
 function readState(text: string, source?: State): State {
   const b = JSON.parse(text);
   b.waived ??= [];
+  b.half ??= {};
+  b.overtime ??= {};
+  for (const d of Object.keys(b.overtime)) {
+    if (typeof b.overtime[d] === "number") b.overtime[d] = "pending";
+  }
   b.yearNumber ??= legacyYear;
   if (b.yearNumber !== y) throw Error("年度不同");
   if (source) {
     b.calendar = source.calendar;
     b.synced = source.synced;
   }
-  if (!valid(b)) throw Error();
+  if (!valid(b)) {
+    const current = plan(b);
+    for (const d of keys(b.overtime))
+      if (!isRestDay(current.k[d])) delete b.overtime[d];
+    if (!valid(b)) throw Error();
+  }
   return b;
 }
 const key = yearKey(y);
@@ -107,6 +120,8 @@ const m = ref(1),
   origin = ref(0),
   swap = ref(false),
   draft = ref<number[]>([]),
+  halfDraft = ref<"am" | "pm" | "">(""),
+  overtimeDraft = ref<Overtime | "">(""),
   spring = ref<number[]>([]),
   title = ref(""),
   newDate = ref(""),
@@ -138,7 +153,18 @@ const heading = computed(() =>
     .filter(Boolean)
     .join(" "),
 );
-const printRows = computed(() => rows(ds.value, p.value.k, y));
+const printRows = computed(() => rows(ds.value, p.value.k, s.value));
+const halfCount = computed(
+  () => ds.value.filter((d) => s.value.half[d]).length,
+);
+const overtimeDays = computed(() =>
+  ds.value.reduce((total, d) => {
+    const slot = s.value.overtime[d];
+    return (
+      total + (slot === "full" ? 1 : slot === "am" || slot === "pm" ? 0.5 : 0)
+    );
+  }, 0),
+);
 const warn = computed(() =>
   p.value.warnings.filter((d) => month(d) === m.value),
 );
@@ -149,6 +175,8 @@ function close() {
   modal.value?.close();
 }
 function show(t: string, d = 1) {
+  halfDraft.value = s.value.half[d] ?? "";
+  overtimeDraft.value = s.value.overtime[d] ?? "";
   selected.value = d;
   mode.value = t;
   draft.value = [...s.value.weeks[m.value - 1]];
@@ -195,7 +223,11 @@ function commit(b: State) {
             fmt(d) +
             " → " +
             fmt(b.targets[d]) +
-            (q.due[d] ? "，退回待安排" : "，依新週休重算"),
+            (q.overtimeComp.includes(d)
+              ? "，原日加班，取消補假"
+              : q.due[d]
+                ? "，退回待安排"
+                : "，依新週休重算"),
         );
         delete b.targets[d];
       }
@@ -210,6 +242,16 @@ function commit(b: State) {
     break;
   }
   const updated = plan(b);
+  for (const d of keys(b.half)) {
+    if (updated.k[d] === 0) continue;
+    issues.push("移除 " + fmt(d) + " 的半日出勤");
+    delete b.half[d];
+  }
+  for (const d of keys(b.overtime)) {
+    if (isRestDay(updated.k[d])) continue;
+    issues.push("移除 " + fmt(d) + " 的本人加班紀錄");
+    delete b.overtime[d];
+  }
   b.waived = b.waived.filter((d) => updated.due[d] === 3);
   const locks = conflicts(s.value, b);
   if (locks.length)
@@ -303,16 +345,21 @@ const options = computed(() => {
             ? labels[q.k[t]]
             : swap.value && q.names[t] && !b.off.includes(t)
               ? "節日"
-              : [t - 1, t + 1].some((i) =>
-                    i !== d || !swap.value ? !!q.k[i] && q.k[i] !== 5 : false,
-                  )
+              : !swap.value &&
+                  [t - 1, t + 1].some((i) => !!q.k[i] && q.k[i] !== 5)
                 ? "會連休"
                 : "";
     if (!reason) {
       const v = copy(b);
       (swap.value ? v.swap : v.targets)[d] = t;
       const r = plan(v);
-      if (r.badSwap.includes(d) || r.bad.includes(d) || conflicts(b, v).length)
+      if (swap.value && r.from[t] === d && r.badSwap.includes(d))
+        reason = "會連休";
+      else if (
+        r.badSwap.includes(d) ||
+        r.bad.includes(d) ||
+        conflicts(s.value, v).length
+      )
         reason = "有衝突";
     }
     out[t] = reason;
@@ -344,6 +391,7 @@ function waive(d: number) {
   });
 }
 function status(d: number) {
+  if (p.value.overtimeComp.includes(d)) return "已登記加班，免補假";
   if (s.value.waived.includes(d)) return "國定假日";
   return s.value.off.includes(d)
     ? "已取消"
@@ -369,6 +417,8 @@ function reset(level: number) {
   for (const d of keys(b.extra)) if (inScope(d)) delete b.extra[d];
   for (const k of ["off", "move", "subs", "waived"] as const)
     b[k] = b[k].filter((d) => !inScope(d));
+  for (const d of keys(b.half)) if (inScope(d)) delete b.half[d];
+  for (const d of keys(b.overtime)) if (inScope(d)) delete b.overtime[d];
   if (all || springDays(b.calendar).some(inScope))
     b.spring = springRange(b.calendar);
   if (
@@ -429,6 +479,16 @@ async function download(t: string) {
   } finally {
     busy.value = false;
   }
+}
+function saveAttendance() {
+  const d = selected.value;
+  change((b) => {
+    if (p.value.k[d] === 0 && halfDraft.value) b.half[d] = halfDraft.value;
+    else delete b.half[d];
+    if (isRestDay(p.value.k[d]) && overtimeDraft.value)
+      b.overtime[d] = overtimeDraft.value;
+    else delete b.overtime[d];
+  });
 }
 function describe(d: number) {
   return p.value.from[d]
@@ -833,7 +893,16 @@ watch(
                   <span class="badge">{{
                     origin ? options[d] || "可安排" : labels[p.k[d]]
                   }}</span>
-                  <small v-if="!origin">{{ describe(d) }}</small>
+                  <template v-if="!origin">
+                    <small
+                      v-for="note in attendanceNotes(s, d)"
+                      :key="note"
+                      class="attendance-note"
+                      :title="note"
+                      >{{ note }}</small
+                    >
+                    <small v-if="describe(d)">{{ describe(d) }}</small>
+                  </template>
                 </button></template
               >
             </div>
@@ -865,6 +934,17 @@ watch(
                 <small>共 {{ ds.length }} 天</small>
               </div>
               <div class="stats">
+                <div
+                  v-if="halfCount || overtimeDays"
+                  class="attendance-summary"
+                >
+                  <span
+                    >半日出勤 <b>{{ halfCount }}</b> 次</span
+                  >
+                  <span
+                    >加班 <b>{{ overtimeDays }}</b> 天</span
+                  >
+                </div>
                 <div v-for="i in [0, 5, 1, 2, 3, 4]" :class="'k' + i">
                   <span
                     ><i class="dot" />{{
@@ -950,14 +1030,18 @@ watch(
             }}</span>
             <div class="row" v-if="!locked(s, d)">
               <button
-                v-if="p.due[d] === 3"
+                v-if="p.due[d] === 3 && !p.overtimeComp.includes(d)"
                 :disabled="!s.ready"
                 @click="waive(d)"
               >
                 {{ s.waived.includes(d) ? "改回週休並補假" : "列為國定假日" }}
               </button>
               <button
-                v-if="p.due[d] && !s.waived.includes(d)"
+                v-if="
+                  p.due[d] &&
+                  !s.waived.includes(d) &&
+                  !p.overtimeComp.includes(d)
+                "
                 :disabled="!s.ready"
                 @click="pick(d)"
               >
@@ -1076,14 +1160,49 @@ watch(
             {{ labels[p.k[selected]] }} {{ describe(selected) }}
           </h3>
           <p v-if="frozen">本月已鎖定</p>
+          <p v-if="attendanceNotes(s, selected).length">
+            {{ attendanceNotes(s, selected).join(" · ") }}
+          </p>
           <button
-            v-else-if="!s.ready"
+            v-if="!frozen && !s.ready"
             class="primary"
             @click="show('固定週休')"
           >
             先設定全年固定週休
           </button>
-          <template v-else>
+          <template v-if="!frozen && s.ready">
+            <form
+              v-if="p.k[selected] !== 5"
+              class="attendance-form"
+              @submit.prevent="saveAttendance"
+            >
+              <label v-if="p.k[selected] === 0">
+                出勤時段
+                <select v-model="halfDraft">
+                  <option value="">全日出勤</option>
+                  <option value="am">上午出勤</option>
+                  <option value="pm">下午出勤</option>
+                </select>
+              </label>
+              <label v-if="isRestDay(p.k[selected])">
+                加班時段
+                <select v-model="overtimeDraft">
+                  <option value="">不加班</option>
+                  <option value="am">上午加班</option>
+                  <option value="pm">下午加班</option>
+                  <option value="full">全天加班</option>
+                  <option
+                    v-if="s.overtime[selected] === 'pending'"
+                    value="pending"
+                  >
+                    加班時段待確認
+                  </option>
+                </select>
+              </label>
+              <button class="primary" type="submit">
+                {{ isRestDay(p.k[selected]) ? "儲存加班" : "儲存出勤" }}
+              </button>
+            </form>
             <button
               v-if="[0, 5].includes(p.k[selected])"
               @click="change((b) => (b.subs = toggle(b.subs, selected)))"
@@ -1112,13 +1231,20 @@ watch(
             >
               轉為待移假
             </button>
-            <button v-if="p.due[selected] === 3" @click="waive(selected)">
+            <button
+              v-if="p.due[selected] === 3 && !p.overtimeComp.includes(selected)"
+              @click="waive(selected)"
+            >
               {{
                 s.waived.includes(selected) ? "改回週休並補假" : "列為國定假日"
               }}
             </button>
             <button
-              v-if="p.due[selected] && !s.waived.includes(selected)"
+              v-if="
+                p.due[selected] &&
+                !s.waived.includes(selected) &&
+                !p.overtimeComp.includes(selected)
+              "
               @click="pick(selected)"
             >
               {{ status(selected) }} · 選擇日期

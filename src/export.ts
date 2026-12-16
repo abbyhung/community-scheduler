@@ -1,4 +1,4 @@
-import { datesFor, week, labels } from "./model";
+import { datesFor, week, labels, attendanceNotes, type State } from "./model";
 export function save(blob: Blob, name: string) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -6,15 +6,21 @@ export function save(blob: Blob, name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
-export function rows(ds: number[], k: number[], y: number) {
+export function rows(ds: number[], k: number[], state: State) {
+  const y = state.yearNumber;
   const { day, dow } = datesFor(y);
   return [
-    ["日期", "星期", "簽到", "休假日", "簽退"],
+    ["日期", "星期", "簽到", "排班備註", "簽退"],
     ...ds.map((d) => [
       String(day(d)),
       week[dow(d)],
       "",
-      k[d] === 1 ? "休假日" : k[d] ? labels[k[d]] : "",
+      [
+        k[d] === 1 ? "休假日" : k[d] ? labels[k[d]] : "",
+        ...attendanceNotes(state, d),
+      ]
+        .filter(Boolean)
+        .join(" · "),
       "",
     ]),
   ];
@@ -50,13 +56,17 @@ export async function output(type: string, title: string, data: string[][]) {
       vertical: "middle",
       shrinkToFit: true,
     };
-    [8, 8, 23, 15, 23].forEach((w, i) => (sh.getColumn(i + 1).width = w));
+    [8, 8, 19, 23, 19].forEach((w, i) => (sh.getColumn(i + 1).width = w));
     data.forEach((row, i) => {
       const r = sh.addRow(row);
       r.height = 700 / data.length;
       r.eachCell((c) => {
         c.font = { name: "微軟正黑體", size: 12, bold: !i };
-        c.alignment = { horizontal: "center", vertical: "middle" };
+        c.alignment = {
+          horizontal: "center",
+          vertical: "middle",
+          shrinkToFit: true,
+        };
         const line = { style: "thin" as const };
         c.border = { top: line, bottom: line, left: line, right: line };
         if (!i)
@@ -81,7 +91,7 @@ export async function output(type: string, title: string, data: string[][]) {
   g.textBaseline = "middle";
   g.font = 'bold 48px "Microsoft JhengHei",sans-serif';
   g.fillText(title, 827, 124, 1470);
-  const x = [84, 230, 376, 838, 1108, 1570],
+  const x = [84, 230, 376, 766, 1180, 1570],
     h = 2050 / data.length;
   g.lineWidth = 2;
   data.forEach((row, i) =>
@@ -95,7 +105,7 @@ export async function output(type: string, title: string, data: string[][]) {
       g.strokeRect(x[j], y, w, h);
       g.fillStyle = "#111";
       g.font = (i ? "" : "bold ") + '32px "Microsoft JhengHei",sans-serif';
-      g.fillText(v, x[j] + w / 2, y + h / 2);
+      g.fillText(v, x[j] + w / 2, y + h / 2, w - 16);
     }),
   );
   const doc = new jsPDF();
