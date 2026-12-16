@@ -134,7 +134,12 @@ const past = ref<State[]>([]),
 const p = computed(() => plan(s.value)),
   ds = computed(() => year.filter((d) => month(d) === m.value)),
   count = computed(() =>
-    labels.map((_, i) => ds.value.filter((d) => p.value.k[d] === i).length),
+    labels.map((_, kind) =>
+      ds.value.reduce((total, d) => {
+        if (p.value.k[d] !== kind) return total;
+        return total + (kind === 0 && s.value.half[d] ? 0.5 : 1);
+      }, 0),
+    ),
   );
 const grid = computed(() => {
   const n = dow(ds.value[0]);

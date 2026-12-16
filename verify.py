@@ -53,11 +53,14 @@ with sync_playwright() as pw:
  assert "出勤" in p.locator(".cell").nth(22).inner_text()
  assert "出勤" in p.locator(".cell").nth(24).inner_text()
  p.locator(".month").select_option("2")
+ attendance=p.locator(".stats > .k0 b")
+ full_days=float(attendance.inner_text().split()[0])
  p.locator(".cell.k0").first.click()
  p.get_by_label("出勤時段").select_option("am")
  assert p.get_by_label("加班時段").count()==0
  click("儲存出勤")
  assert "上午出勤" in p.locator(".cell.k0").first.inner_text()
+ assert float(attendance.inner_text().split()[0])==full_days-0.5
  assert "上午出勤" in p.locator("article").text_content()
  p.locator(".cell.k1").first.click()
  p.get_by_label("加班時段").select_option("full")
